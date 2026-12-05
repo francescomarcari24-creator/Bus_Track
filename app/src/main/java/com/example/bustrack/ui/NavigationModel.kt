@@ -393,6 +393,28 @@ class NavigationModel(
                     .withTrains(trains.delays, trains.cancelled)
                 result = plan(live)
             }
+            // Bus Cotral: tempo reale dalle paline di salita (sito Cotral). Come per i treni, un ritardo
+            // può solo peggiorare la corsa; col ricalcolo può comparire un'altra palina (max 2 giri).
+            val asked = HashSet<String>()
+            val cotral = HashMap<String, Int>()
+            for (round in 0 until 2) {
+                val stops = (result as? RoutePlanner.Result.Journeys)?.journeys.orEmpty()
+                    .flatMap { it.legs }.filterIsInstance<JourneyLeg.Ride>()
+                    .filter { com.example.bustrack.gtfs.isCotralBusRouteId(it.routeId) }
+                    .map { it.fromStopId }.filter { it !in asked }.distinct().take(MAX_COTRAL_STOPS)
+                if (stops.isEmpty()) break
+                asked += stops
+                val found = withTimeoutOrNull(8_000) { runCatching { repo.cotralBusLive(stops, now) }.getOrNull() } ?: break
+                var changed = false
+                for (a in found.values) {
+                    val d = a.delaySeconds ?: continue
+                    if (cotral.put(a.tripId, d) != d && d != 0) changed = true
+                }
+                Log.d(TAG, "Tempo reale Cotral: ${found.size} passaggi live a ${stops.size} paline, ${cotral.count { it.value != 0 }} in ritardo")
+                if (!changed) break
+                live = (live ?: com.example.bustrack.routing.LiveInfo(emptyMap(), emptySet())).withDelays(cotral)
+                result = plan(live)
+            }
         }
         val whenText = when (time.mode) {
             TimeChoice.Mode.NOW -> "in partenza adesso"
@@ -575,12 +597,13 @@ class NavigationModel(
         if (rides.isEmpty()) return null
         val snapshot = runCatching { repo.tripUpdates() }.getOrNull()
         val trainTimes = trainRideTimes(rides)
-        if (snapshot == null && trainTimes.isEmpty()) return null
+        val cotral = cotralRideTimes(rides)
+        if (snapshot == null && trainTimes.isEmpty() && cotral.isEmpty()) return null
         val wanted = rides.flatMap { listOf("${it.tripId}|${it.from.id}", "${it.tripId}|${it.to.id}") }.toSet()
         val live = snapshot?.items.orEmpty().asSequence()
             .map { "${it.tripId}|${it.stopId}" to it.time }
             .filter { it.first in wanted }
-            .toMap() + trainTimes
+            .toMap() + trainTimes + cotral
         val trips = rides.mapTo(HashSet()) { it.tripId }
         val vehicleAt = runCatching { repo.vehiclePositions() }.getOrNull()?.items.orEmpty()
             .filter { it.tripId in trips }
@@ -615,6 +638,35 @@ class NavigationModel(
             times["${ride.tripId}|${ride.to.id}"] = ride.arrival + delay * 60L
         }
         trainTimesCache = Triple(key, nowMs, times)
+        return times
+    }
+
+    /** Ultimi orari Cotral: per quali corse, quando (ms), orari. */
+    private var cotralCache: Triple<List<String>, Long, Map<String, Long>>? = null
+
+    /**
+     * Orari live dei tratti in bus Cotral: passaggio previsto alla palina di salita (sito Cotral) e,
+     * con lo stesso ritardo, alla discesa. Al massimo ogni minuto; se il sito non risponde restano gli ultimi.
+     */
+    private suspend fun cotralRideTimes(rides: List<LegView.Ride>): Map<String, Long> {
+        val cotral = rides.filter { com.example.bustrack.gtfs.isCotralBusRouteId(it.routeId) }
+        if (cotral.isEmpty()) return emptyMap()
+        val nowMs = System.currentTimeMillis()
+        val key = cotral.map { it.tripId }
+        cotralCache?.let { (k, at, t) -> if (k == key && nowMs - at < TransitViewModel.TRAIN_REFRESH_MS) return t }
+        val found = withTimeoutOrNull(8_000) {
+            runCatching { repo.cotralBusLive(cotral.map { it.from.id }) }.getOrNull()
+        } ?: return cotralCache?.takeIf { it.first == key }?.third.orEmpty()
+        val times = HashMap<String, Long>()
+        for (ride in cotral) {
+            val a = found["${ride.tripId}|${ride.from.id}"] ?: continue
+            val delay = a.delaySeconds ?: continue
+            times["${ride.tripId}|${ride.from.id}"] = a.time
+            // Discesa: stesso ritardo, cioè l'orario previsto alla salita più la durata del tratto.
+            times["${ride.tripId}|${ride.to.id}"] = a.time + (ride.arrival - ride.departure)
+            Log.d(TAG, "Cotral ${ride.label} ${ride.tripId}: ritardo $delay s, bus ${a.vehicleId}")
+        }
+        cotralCache = Triple(key, nowMs, times)
         return times
     }
 
@@ -789,6 +841,9 @@ class NavigationModel(
         private const val SHORTCUT_NEAR_M = 500.0
 
         @Volatile private var instance: NavigationModel? = null
+
+        /** Paline Cotral di salita interrogate per giro di calcolo (una pagina del sito ciascuna). */
+        private const val MAX_COTRAL_STOPS = 3
 
         /**
          * Modello unico per tutta l'app: lo usano le schermate e il servizio della navigazione

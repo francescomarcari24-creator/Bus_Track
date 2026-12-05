@@ -60,6 +60,9 @@ class LiveInfo(
     val cancelledTrains: Set<String> = emptySet(),
 ) {
     fun withTrains(delays: Map<String, Int>, cancelled: Set<String>) = LiveInfo(this.delays, liveTripIds, delays, cancelled)
+
+    /** Con altri ritardi per trip_id (es. i bus Cotral dal sito Cotral), che non contano come corse del feed. */
+    fun withDelays(extra: Map<String, Int>) = LiveInfo(delays + extra, liveTripIds, trainDelays, cancelledTrains)
 }
 
 data class PlannedJourney(val legs: List<JourneyLeg>, val rides: Int) {

@@ -16,6 +16,7 @@ import java.time.ZoneId
  *   --ef fromLat 41.9010 --ef fromLon 12.5010 --ef toLat 41.9022 --ef toLon 12.4573`
  * Facoltativo `--el at <epoch secondi>`: partenza a quell'ora invece che adesso; con `--ez arriveBy true`
  * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL.
+ * `--ez nav true`: come il navigatore dell'app, partenza adesso con i dati live (anche Cotral), e orari live della navigazione.
  * `--ez noCotral true` esclude i bus Cotral. Per provare i dati live dei treni:
  * `--es trainDelays 12345:20,12347:5` (numero del treno: minuti di ritardo), `--es cancelledTrains 12349`.
  * `--ez cotralUpdate true`: solo aggiornamento forzato degli orari delle ferrovie Cotral; `--ez cotralBusUpdate true`
@@ -54,6 +55,28 @@ class DebugPlanReceiver : BroadcastReceiver() {
                     r.arrivals.take(15).forEach { a ->
                         Log.i("BusTrack", "PLAN   ${fmt.format(java.time.Instant.ofEpochSecond(a.time))} ${a.routeLabel} → ${a.headsign} " +
                             "live=${a.isRealtime} ritardo=${a.delaySeconds} bus=${a.vehicleId}")
+                    }
+                    return@Thread
+                }
+                if (intent.getBooleanExtra("nav", false)) {
+                    // Come il navigatore dell'app (partenza adesso, dati live di bus, treni e Cotral), poi
+                    // gli orari live della navigazione per il viaggio consigliato.
+                    val nav = com.example.bustrack.ui.NavigationModel.get(context.applicationContext as android.app.Application)
+                    fun place(lat: String, lon: String) = com.example.bustrack.ui.Place(
+                        "punto", null, intent.getFloatExtra(lat, 0f).toDouble(), intent.getFloatExtra(lon, 0f).toDouble(),
+                        com.example.bustrack.ui.PlaceKind.entries.first(),
+                    )
+                    val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.of("Europe/Rome"))
+                    kotlinx.coroutines.runBlocking {
+                        val j = nav.bestJourney(place("fromLat", "fromLon"), place("toLat", "toLon"))
+                        if (j == null) { Log.i("BusTrack", "PLAN nav: nessun percorso"); return@runBlocking }
+                        Log.i("BusTrack", "PLAN nav: ${fmt.format(java.time.Instant.ofEpochSecond(j.departure))} → ${fmt.format(java.time.Instant.ofEpochSecond(j.arrival))}")
+                        for (l in j.legs) if (l is com.example.bustrack.ui.LegView.Ride) Log.i("BusTrack",
+                            "PLAN   ${l.label} ${l.tripId}: ${l.from.name} ${fmt.format(java.time.Instant.ofEpochSecond(l.departure))} → ${l.to.name} ${fmt.format(java.time.Instant.ofEpochSecond(l.arrival))}")
+                        nav.startNavigation(j)
+                        nav.refreshLive()
+                        Log.i("BusTrack", "PLAN nav live: " + nav.state.value.live.entries.joinToString { "${it.key}=${fmt.format(java.time.Instant.ofEpochSecond(it.value))}" })
+                        nav.stopNavigation()
                     }
                     return@Thread
                 }

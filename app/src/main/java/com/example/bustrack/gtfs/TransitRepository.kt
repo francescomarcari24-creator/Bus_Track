@@ -199,6 +199,22 @@ class TransitRepository(private val context: Context) {
             )
         }
 
+    /**
+     * Tempo reale dei bus Cotral alle paline [stops] (dal sito Cotral, come nella pagina della palina):
+     * per ogni corsa live trip_id → passaggio previsto (con ritardo e numero del bus). Le paline che
+     * non rispondono si saltano.
+     */
+    suspend fun cotralBusLive(stops: Collection<String>, now: Long = System.currentTimeMillis() / 1000): Map<String, Arrival> {
+        val db = static()
+        val todo = stops.filter(::isCotralBusStopId).distinct()
+        if (todo.isEmpty()) return emptyMap()
+        return coroutineScope {
+            todo.map { stop -> async { cotralBusArrivalsAt(db, stop, now, TRAIN_WINDOW_SECONDS) } }
+                .flatMap { it.await().arrivals.filter { a -> a.isRealtime && a.delaySeconds != null } }
+                .associateBy { "${it.tripId}|${it.stopId}" }
+        }
+    }
+
     /** Previsioni live di tutte le corse (feed TripUpdates), per seguire i mezzi di una navigazione. */
     suspend fun tripUpdates(): RealtimeSnapshot<Arrival> {
         val p = parser()
