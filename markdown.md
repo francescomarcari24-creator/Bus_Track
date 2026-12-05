@@ -1,11 +1,11 @@
 # BusTrack — appunti di progetto
 
 App Android per il trasporto pubblico di **Roma**: cerca linee e fermate, mostra arrivi e mezzi in tempo reale, orari programmati, avvisi.
-Dati: **GTFS statico + GTFS-Realtime di Roma Mobilità**.
+Dati: **GTFS statico + GTFS-Realtime di Roma Mobilità**; treni regionali **FL1–FL8** dall'orario ufficiale **Trenitalia (NeTEx, NAP)** con ritardi e binari da **ViaggiaTreno**.
 
 > **Regola:** ogni modifica al progetto va aggiunta a questo file (sezione *Registro modifiche*, e le altre sezioni se cambiano).
 
-Ultimo aggiornamento: 2026-11-24
+Ultimo aggiornamento: 2026-12-05
 
 ---
 
@@ -21,6 +21,9 @@ Ultimo aggiornamento: 2026-11-24
 | Avvia l'app | `adb -s <seriale> shell am start -n com.example.bustrack/.MainActivity` |
 | Log dei download dei feed | `adb logcat -s BusTrack` |
 | Rigenera il database statico | `python tools/build_gtfs_db.py <rome_static_gtfs.zip> app/src/main/assets/gtfs.db` |
+| Rigenera il database dei treni FL | `python tools/build_trains_db.py <netex.xml.gz> app/src/main/assets/trains.db <blobId>` (file da `https://www.cciss.it/nap/mmtis/public/api/v1/download/blob/Asset/<assetId>/checkedResource`, id dalla pagina del dataset 1077621) |
+| Prova l'aggiornamento dei soli treni (debug) | `adb shell am broadcast -a com.example.bustrack.DEBUG_UPDATE_GTFS -p com.example.bustrack --ez force true --es only trains` |
+| Calcola un percorso a un'ora data (debug) | `adb shell am broadcast -a com.example.bustrack.DEBUG_PLAN -p com.example.bustrack --ef fromLat … --ef fromLon … --ef toLat … --ef toLon … --el at <epoch s>` (risultato nel log `BusTrack`) |
 
 - **Le prove si fanno sul telefono collegato** (telefono Android di prova, 1080×2340, tema scuro, colori dinamici), **non sull'emulatore**.
 - Per pilotare la UI via adb: toccare gli elementi cercando testo / `content-desc` con `uiautomator dump`, non a coordinate fisse. Per scrivere nella ricerca toccare `class="android.widget.EditText"`. **Chiudere la tastiera Samsung prima di scorrere** (`input keyevent 4` se `mInputShown=true`; ESC non la chiude).
@@ -58,6 +61,13 @@ Base: `https://romamobilita.it/wp-content/uploads/shared/` (i vecchi URL `/sites
 
 Gli ID di corse (`trip_id`, es. `0#575-13`) e fermate (`stop_id`) del live coincidono con quelli dello statico.
 
+### Treni regionali FL1–FL8 (Trenitalia)
+- **Orario**: NeTEx (profilo italiano) che Trenitalia pubblica sul **Punto di Accesso Nazionale** (NAP, cciss.it), dataset `1077621`, circa una volta al mese; ~14 MB compresso, tutta Italia. Licenza indicata sul NAP: "No licence – No contract". Si usa il file **validato** (`checkedResource`), il cui `blobId` cambia a ogni pubblicazione ed è letto dalla pagina del dataset (dati JSON di Next.js nella pagina).
+- Si tengono solo le corse regionali (`0083_REG`, `0083_RV`) che fanno almeno 3 fermate (e metà del percorso) della linea FL; ogni linea è definita in `tools/build_trains_db.py` (`LINES`) da capolinea interni/esterni e coppie di capolinea. Esclusi i bus sostitutivi. Colori delle FL **non ufficiali** (scelti simili alla mappa regionale).
+- Id: stazioni `S` + codice RFI a 5 cifre (`S08409` = Roma Termini, uguale all'id di ViaggiaTreno); linee `FL1`…`FL8` (`route_type` 2); corse `FS<numero treno>` (+ `_k` se il numero si ripete).
+- **Aggiornamento automatico** (`gtfs/update/TrainsUpdater.kt`, nello stesso lavoro giornaliero del GTFS, `GtfsUpdateWorker`): se il `blobId` pubblicato è diverso da quello in uso scarica il file (stessa regola Wi‑Fi), costruisce il database con `TrainsDbBuilder` (traduzione Kotlin dello script, ~17 s sul telefono), lo controlla (> 50 stazioni, > 500 corse, tutte e 8 le linee, non scaduto) e lo installa come `no_backup/trains-downloaded.db`. **Verificato il 2026-12-05: identico a quello dello script, tabella per tabella.**
+- **Tempo reale**: ViaggiaTreno (`gtfs/ViaggiaTreno.kt`), `http://www.viaggiatreno.it/infomobilita/resteasy/viaggiatreno/partenze/<S-codice>/<data in formato JavaScript>`: partenze delle ~2 ore successive con ritardo, binario (effettivo o programmato), `nonPartito`, `provvedimento` (1 = soppresso, interpretazione non documentata). Solo HTTP (cleartext permesso solo per questo host in `res/xml/network_security_config.xml`); con lo user agent di base di HttpURLConnection/curl risponde 403, con `BusTrack` funziona. Si interroga a ora−30 min e ora+60 min e si abbina per numero di treno (entro 1 h dall'orario programmato). Non è un'API documentata: se non risponde restano gli orari programmati.
+
 ### Mappa
 - Stile vettoriale **OpenFreeMap** `https://tiles.openfreemap.org/styles/liberty` (gratis, senza API key, dati OSM).
 - Provati e scartati: tile di openstreetmap.org (403, policy contro le app) e CARTO (ora richiede API key).
@@ -78,6 +88,8 @@ Al primo avvio (e dopo ogni aggiornamento dell'app) viene copiato in `noBackupFi
 | `stop_routes` | quali linee passano da ogni fermata |
 | `route_patterns` | percorso **più frequente** per linea+direzione, con capolinea e lista fermate |
 | `route_shapes` | **tracciati** (da `shapes.txt`) per linea+direzione: il principale (`is_main = 1`, quello usato più spesso dalle corse del percorso tipico) e le **varianti** (≥ 2% delle corse e ≥ 2 corse, max 5), con `shape_id` e `trip_count`; semplificati (Douglas-Peucker 3 m) e salvati come *encoded polyline* di Google (precisione 1 m). 1.051 tracciati (719 principali) |
+
+**Treni FL** — `app/src/main/assets/trains.db` (0,7 MB, stesso schema 5 più la tabella `profile_lengths` = numero di fermate di ogni profilo, per escludere l'arrivo al capolinea dalle partenze; meta in più: `source_id` = `blobId` del NeTEx, `source_published`). All'avvio `GtfsStaticDb` unisce il database ATAC in uso e quello dei treni in uso in `no_backup/gtfs-merged.db` (copia + `ATTACH`/`INSERT`, `profile_id` dei treni spostati dopo quelli dei bus; ~0,2–0,4 s), rifatto solo se cambia uno dei due (meta `merged_base`, `trains_source_id`, `trains_built_at`); se l'unione fallisce si usa il solo database ATAC. Il motore dei percorsi aggancia le stazioni (che non sono nel grafo pedonale precalcolato) all'incrocio più vicino entro 400 m e aggiunge i cambi a piedi fino a 500 m (`RoutingData.addExtraFootpaths`, cache orari formato 4).
 
 **Compressione degli orari:** molte corse fanno le stesse fermate con gli stessi tempi relativi → 15.796 profili (523k righe) invece di 5,15 M righe. Orario a una fermata = `trips.start_sec + profile_stops.offset_sec` + mezzanotte del giorno di servizio.
 Gli orari GTFS possono superare 24:00; il riferimento del giorno è "mezzogiorno − 12 h" (corretto anche ai cambi d'ora).
@@ -147,6 +159,7 @@ tools/build_gtfs_db.py       → GTFS zip → gtfs.db
 - `FavoriteTest` — codifica/decodifica dei preferiti.
 - `PolylineTest` — decodifica polilinee (esempio ufficiale Google, uguale a quello usato per verificare l'encoder Python).
 - `HtmlEntitiesTest` — decodifica entità e rimappatura dei caratteri C1 (nei sorgenti i C1 si scrivono con `c1(0x92)`, mai come caratteri letterali: sono invisibili).
+- `TrainsTest` — id di stazioni e treni, risposta reale di ViaggiaTreno (`test/resources/trains/partenze-termini.json`, più una riga in ritardo e una soppressa costruite sullo stesso formato) e pagina del NAP ridotta (`nap-dataset.html`). Dipendenza di test `org.json` (su JVM quella di Android è finta).
 - `GtfsStaticDb` usa SQLite Android: verificato sul dispositivo e con query Python sul `.db`, non con test JVM.
 
 ## 9. Idee / da fare
@@ -294,3 +307,13 @@ Formato: data — cosa è cambiato (file principali).
 93. **Widget "Verso casa"** (`widget/NavWidget`, `NavWidgetReceiver`, `xml/nav_widget_info`): prossimo percorso consigliato verso Casa, o verso Lavoro se si è entro 500 m da casa ("Sei a casa"/"Sei al lavoro" se vicini alla meta); "Parti alle…", "Arrivo alle…", tratti (a piedi N min › linee); toccandolo si apre la scheda Nav verso quel luogo; ↻ con rotellina; aggiornato con i widget delle fermate (`StopWidgetWorker`, ogni 15 minuti e all'uscita dall'app). Posizione: quella attuale se Android la concede, altrimenti l'ultima trovata dall'app (`saveLastLocation`), con l'ora indicata.
 94. **Test automatici su GitHub** (`.github/workflows/test.yml`): a ogni push su main e pull request compila ed esegue i test unitari (JDK 25), risultati scaricabili; badge nel README insieme a quello dell'ultima versione.
 95. **Versione 1.0.1** (versionCode 2) pubblicata su GitHub: cambi senza scale, avviso di nuova versione, widget "Verso casa", test automatici.
+
+### 2026-12-05
+1. **Treni regionali FL1–FL8** dall'orario ufficiale Trenitalia (NeTEx dal NAP, come per i dati ATAC si usa la fonte ufficiale): `tools/build_trains_db.py` → `assets/trains.db` (8 linee, 143 stazioni, 2.723 corse, 92 tracciati dalle geometrie del NeTEx), unito al database dei bus all'avvio (`GtfsStaticDb.merge`, `gtfs-merged.db`). Vedi sezioni 3 e 4.
+2. **Aggiornamento automatico dei treni** (`gtfs/update/TrainsUpdater.kt`, `TrainsDbBuilder.kt`; `GtfsUpdateWorker` esegue GTFS e treni, ognuno col suo esito; ricevitore di debug con `--es only gtfs|trains`). Provato sul telefono: download 7 s, costruzione 17 s, database identico a quello dello script.
+3. **Ricerca e pagine come per bus e fermate**: "FL5" trova la linea (direzioni, elenco stazioni, orari dal capolinea, tracciato sulla mappa coi colori della linea); il nome di una stazione la trova (le stazioni compaiono **prima** delle paline omonime: `searchStops` ordina con `code IS ?`, perché le stazioni hanno `code` NULL e `code = ?` le mandava in fondo) con il **tabellone delle partenze** (`TrainDepartureRow`: linea, destinazione, orario, numero del treno, ritardo o "soppresso", minuti e binario; aggiornato ogni minuto; esclusi gli arrivi al capolinea). Etichetta "Stazione ferroviaria" al posto di "Palina" (`Stop.kindLabel`). Nella pagina della linea niente "mezzi live": riga con nome e gestore, e non si scaricano le posizioni dei bus.
+4. **Treni nel calcolo dei percorsi** (`RoutingData.stopNodes/addExtraFootpaths`, `RoutingEngine` chiave dati con i treni): provato sul telefono alle 8 di oggi, es. Termini → La Storta (metro B + FL3), Piazza Venezia → Ciampino (bus 40 + FL4), Tiburtina → Fiumicino Aeroporto (FL1).
+5. **Ritardi e binari dei treni** da ViaggiaTreno (`gtfs/ViaggiaTreno.kt`, `TransitRepository.trainDeparturesAt`): da verificare di giorno con treni in circolazione.
+6. **Impostazioni**: validità degli orari dei treni, dimensione dei download, fonti (Trenitalia/NAP, ViaggiaTreno).
+7. **Test** `TrainsTest` (vedi sezione 8). `DebugPlanReceiver` accetta `--el at <epoch>` per provare i percorsi a un'altra ora.
+8. **Versione 1.2.0** (versionCode 3) pubblicata su GitHub.

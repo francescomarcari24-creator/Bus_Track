@@ -6,18 +6,18 @@
 > [!IMPORTANT]
 > **Funziona solo a Roma.** Orari, fermate, dati in tempo reale e rete pedonale sono quelli di Roma (Roma Mobilità e OpenStreetMap dell'area romana): in altre città l'app non trova linee né percorsi.
 
-App Android per muoversi a **Roma** con i mezzi pubblici: arrivi in tempo reale alle fermate, posizione dei bus sulla mappa, avvisi di servizio e un **navigatore da un punto A a un punto B** che calcola i percorsi direttamente sul telefono, con le indicazioni a piedi strada per strada.
+App Android per muoversi a **Roma** con i mezzi pubblici: arrivi in tempo reale alle fermate, posizione dei bus sulla mappa, **treni regionali FL1–FL8**, avvisi di servizio e un **navigatore da un punto A a un punto B** che calcola i percorsi direttamente sul telefono, con le indicazioni a piedi strada per strada.
 
-I dati sono quelli aperti di **Roma Mobilità** (orari GTFS e feed in tempo reale GTFS-Realtime); mappe e rete pedonale vengono da **OpenStreetMap**.
+I dati sono quelli aperti di **Roma Mobilità** (orari GTFS e feed in tempo reale GTFS-Realtime) e l'orario ufficiale **Trenitalia** dei treni FL (NeTEx dal Punto di Accesso Nazionale), con ritardi e binari da ViaggiaTreno; mappe e rete pedonale vengono da **OpenStreetMap**.
 
-> Progetto personale, non affiliato a Roma Mobilità, ATAC o altri gestori del trasporto pubblico.
+> Progetto personale, non affiliato a Roma Mobilità, ATAC, Trenitalia, RFI o altri gestori del trasporto pubblico.
 
 ---
 
 ## Cosa fa
 
 ### Home
-- **Ricerca** di linee, fermate e numeri di palina, con le **ricerche recenti**.
+- **Ricerca** di linee (anche FL1–FL8), fermate, stazioni e numeri di palina, con le **ricerche recenti**.
 - **Preferiti**: linee (in una direzione) e fermate, riordinabili tenendo premuto e trascinando.
 - **Fermate vicine** alla posizione attuale, con le linee che vi passano.
 - Tasti **Casa** e **Lavoro**: avviano la navigazione verso quel luogo con un tocco (si nasconde quello vicino a cui ti trovi).
@@ -27,6 +27,9 @@ I dati sono quelli aperti di **Roma Mobilità** (orari GTFS e feed in tempo real
 - Le corse "fantasma" (in orario ma non effettuate) vengono scartate confrontando l'orario con le corse realmente in servizio.
 - **Avviso di arrivo**: notifica quando il bus scelto è a pochi minuti, anche ad app chiusa.
 - **Naviga fino a qui**, aggiungi ai preferiti, aggiorna.
+
+### Stazione FL
+- **Tabellone delle partenze**: linea, destinazione, orario, numero del treno, ritardo o soppressione e binario (da ViaggiaTreno); senza dati live, gli orari programmati.
 
 ### Linea
 - Elenco delle fermate con il tracciato e la **posizione dei mezzi** lungo il percorso.
@@ -81,6 +84,7 @@ Serve Android **14** o successivo su un telefono con processore **arm64** (prati
 | Parte | Come |
 |---|---|
 | Orari e fermate | GTFS statico di Roma Mobilità, trasformato in un database SQLite compatto (`app/src/main/assets/gtfs.db`) e ricostruito sul telefono quando escono nuovi orari |
+| Treni FL | Orario NeTEx di Trenitalia dal NAP, ridotto alle linee FL in un piccolo database (`trains.db`) unito a quello dei bus e ricostruito sul telefono quando Trenitalia pubblica un nuovo orario; ritardi e binari da ViaggiaTreno |
 | Tempo reale | Feed GTFS-Realtime di Roma Mobilità (posizioni dei mezzi, previsioni, avvisi), scaricati appena la centrale li pubblica (~ogni 30 s) |
 | Calcolo dei percorsi | RAPTOR (Round-bAsed Public Transit Optimized Router) sulle corse del giorno, con cambi a piedi reali tra fermate; orari corretti con i ritardi live |
 | Rete pedonale | Grafo delle strade percorribili a piedi di Roma da OpenStreetMap (~280 000 incroci, ~364 000 tratti) in un file binario compatto (`walk.bin`), letto in memoria |
@@ -130,6 +134,9 @@ Gli strumenti in `tools/` (Python 3) ricostruiscono i dati inclusi nell'app:
 # Orari e fermate dal GTFS statico di Roma Mobilità
 python tools/build_gtfs_db.py <rome_static_gtfs.zip> app/src/main/assets/gtfs.db
 
+# Treni FL dal NeTEx di Trenitalia (Punto di Accesso Nazionale, dataset 1077621)
+python tools/build_trains_db.py <netex.xml.gz> app/src/main/assets/trains.db <id del file>
+
 # Rete pedonale da un estratto OpenStreetMap (serve: pip install osmium)
 python tools/build_walk_graph.py <estratto.osm.pbf> app/src/main/assets/gtfs.db <tmp>/walk.db
 python tools/walk_db_to_bin.py <tmp>/walk.db app/src/main/assets/walk.bin
@@ -149,20 +156,21 @@ app/src/main/java/com/example/bustrack/
 ├── watch/         avviso di arrivo e notifiche degli avvisi
 ├── favorites/     preferiti e ricerche recenti
 └── settings/      impostazioni
-tools/             script Python per rigenerare orari e rete pedonale
+tools/             script Python per rigenerare orari (bus e treni) e rete pedonale
 ```
 
 ## Privacy
 
-L'app non ha account, server o statistiche d'uso. La posizione si usa solo sul telefono (fermate vicine, navigazione) e non viene inviata a nessuno. Le uniche connessioni sono verso i feed di Roma Mobilità, le mappe di OpenFreeMap, il geocoder di Android per cercare gli indirizzi e GitHub per sapere se c'è una nuova versione (al massimo ogni 12 ore, senza inviare dati).
+L'app non ha account, server o statistiche d'uso. La posizione si usa solo sul telefono (fermate vicine, navigazione) e non viene inviata a nessuno. Le uniche connessioni sono verso i feed di Roma Mobilità, il Punto di Accesso Nazionale e ViaggiaTreno (orari e ritardi dei treni), le mappe di OpenFreeMap, il geocoder di Android per cercare gli indirizzi e GitHub per sapere se c'è una nuova versione (al massimo ogni 12 ore, senza inviare dati).
 
 ## Dati e attribuzioni
 
 - Orari, fermate, tempo reale e avvisi: **Roma Mobilità**, dati aperti ([romamobilita.it](https://romamobilita.it/)), secondo le loro condizioni d'uso.
+- Treni FL: orario ufficiale **Trenitalia** dal [Punto di Accesso Nazionale](https://www.cciss.it/nap/) (NeTEx); ritardi e binari da **ViaggiaTreno**. I colori delle linee FL nell'app non sono quelli ufficiali.
 - Mappe e rete pedonale: © **i contributori di OpenStreetMap**, dati disponibili con licenza [ODbL](https://www.openstreetmap.org/copyright).
 - Stili e tile della mappa: [OpenFreeMap](https://openfreemap.org/).
 - Icone: Material Icons di Google (licenza Apache 2.0).
 
 ## Licenza
 
-Il codice dell'app è distribuito con licenza **MIT**: vedi il file [LICENSE](LICENSE). I dati inclusi (orari di Roma Mobilità, rete pedonale di OpenStreetMap) restano soggetti alle rispettive condizioni, indicate sopra.
+Il codice dell'app è distribuito con licenza **MIT**: vedi il file [LICENSE](LICENSE). I dati inclusi (orari di Roma Mobilità e Trenitalia, rete pedonale di OpenStreetMap) restano soggetti alle rispettive condizioni, indicate sopra.

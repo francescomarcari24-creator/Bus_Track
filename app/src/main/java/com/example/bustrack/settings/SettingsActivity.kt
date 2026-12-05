@@ -79,8 +79,10 @@ private fun SettingsScreen(onBack: () -> Unit) {
     val lastCheck = workInfos.lastOrNull()
     // Info sui dati in uso: rilette dopo ogni controllo concluso (potrebbero essere cambiati).
     var dbInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
+    var trainsInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
     LaunchedEffect(lastCheck?.state?.isFinished) {
         dbInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentInfo(context) }.getOrNull() }
+        trainsInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentTrainsInfo(context) }.getOrNull() }
     }
 
     Column(
@@ -210,11 +212,26 @@ private fun SettingsScreen(onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        Card(Modifier.fillMaxWidth(), shape = CardCorner) {
+            Column(Modifier.padding(16.dp)) {
+                val info = trainsInfo
+                Text(
+                    if (info == null) "Treni FL: leggo i dati in uso…"
+                    else "Treni FL validi fino al ${formatYmd(info.feedEndDate)}",
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    "Orario ufficiale Trenitalia · l'app controlla ogni giorno se ne è uscito uno nuovo",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Scarica i nuovi orari solo in Wi‑Fi", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "Sono circa 48 MB. Se i dati stanno per scadere si scaricano comunque.",
+                    "Circa 48 MB per bus e metro, 14 MB per i treni. Se i dati stanno per scadere si scaricano comunque.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -236,6 +253,8 @@ private fun SettingsScreen(onBack: () -> Unit) {
         Section("Fonti dei dati")
         Text(
             "Orari, fermate, posizioni dei mezzi e avvisi: Roma Mobilità (dati aperti GTFS e GTFS-Realtime).\n" +
+                "Treni FL: orario ufficiale Trenitalia in NeTEx dal Punto di Accesso Nazionale (NAP); " +
+                "ritardi e binari da ViaggiaTreno.\n" +
                 "Mappa: © OpenStreetMap contributors, stile e servizio OpenFreeMap, visualizzazione MapLibre.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -3,6 +3,7 @@ package com.example.bustrack.routing
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.util.Log
+import com.example.bustrack.gtfs.distanceMeters
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -13,17 +14,34 @@ const val WALK_SPEED_MPS = 1.25
 
 private const val TAG = "BusTrack"
 
-/** Incrocio della rete più vicino a ogni fermata, negli indici di [day] (-1 se nessuno), e distanza. */
-fun stopNodes(walk: WalkData, day: DayTimetable): Pair<IntArray, DoubleArray> {
+/**
+ * Incrocio della rete più vicino a ogni fermata, negli indici di [day] (-1 se nessuno), e distanza.
+ * Le fermate che il grafo pedonale non conosce (le stazioni FL, aggiunte dopo il grafo) si agganciano
+ * al volo all'incrocio più vicino entro [EXTRA_SNAP_M], con le coordinate [lat]/[lon].
+ */
+fun stopNodes(walk: WalkData, day: DayTimetable, lat: DoubleArray, lon: DoubleArray): Pair<IntArray, DoubleArray> {
     val node = IntArray(day.stopIds.size) { -1 }
     val gap = DoubleArray(day.stopIds.size)
+    val known = BooleanArray(day.stopIds.size)
     walk.stopIds.forEachIndexed { k, id ->
         val i = day.stopIndex[id] ?: return@forEachIndexed
         node[i] = walk.stopNode[k]
         gap[i] = walk.stopGap[k].toDouble()
+        known[i] = true
+    }
+    for (i in node.indices) {
+        if (known[i]) continue
+        val n = walk.graph.nearestNode(lat[i], lon[i], EXTRA_SNAP_M) ?: continue
+        node[i] = n
+        gap[i] = distanceMeters(lat[i], lon[i], walk.graph.nodeLat[n], walk.graph.nodeLon[n])
     }
     return node to gap
 }
+
+/** Distanza massima tra una stazione FL e la strada più vicina del grafo pedonale. */
+const val EXTRA_SNAP_M = 400.0
+/** Cambi a piedi tra una stazione FL e le fermate vicine: fino a questa distanza (come nel grafo). */
+const val EXTRA_FOOT_MAX_M = 500.0
 
 /** Dati di una corsa per mostrarla (riferita da [Timetable.tripRef]). */
 data class TripInfo(val tripId: String, val routeId: String, val headsign: String?, val serviceId: String? = null)
@@ -50,8 +68,10 @@ class DayTimetable(
 object TimetableLoader {
     fun load(gtfs: SQLiteDatabase, walk: WalkData, date: LocalDate): DayTimetable {
         val started = System.nanoTime()
-        val stopIds = gtfs.rawQuery("SELECT stop_id FROM stops", null).use { c ->
-            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        val stopLat = ArrayList<Double>()
+        val stopLon = ArrayList<Double>()
+        val stopIds = gtfs.rawQuery("SELECT stop_id, lat, lon FROM stops", null).use { c ->
+            buildList { while (c.moveToNext()) { add(c.getString(0)); stopLat += c.getDouble(1); stopLon += c.getDouble(2) } }
         }.toTypedArray()
         val stopIndex = indexOf(stopIds)
 
@@ -137,6 +157,7 @@ object TimetableLoader {
             val t = stopIndex[walk.stopIds[walk.footTo[k]]] ?: continue
             footLists[f] += Triple(t, (walk.footMeters[k] / WALK_SPEED_MPS).toInt(), (walk.footMetersFlat[k] / WALK_SPEED_MPS).toInt())
         }
+        addExtraFootpaths(walk, stopIds, stopIndex, stopLat.toDoubleArray(), stopLon.toDoubleArray(), footLists)
         val footStart = IntArray(stopIds.size + 1)
         for (s in stopIds.indices) footStart[s + 1] = footStart[s] + footLists[s].size
         val footTo = IntArray(footStart.last())
@@ -160,6 +181,55 @@ object TimetableLoader {
         return DayTimetable(date, tt, stopIds, stopIndex, tripInfos.toTypedArray(), routeType, footSecFlat)
     }
 
+    /**
+     * Cambi a piedi delle fermate assenti dal grafo pedonale precalcolato (le stazioni FL): dalla
+     * stazione, lungo le strade, verso le fermate (e stazioni) entro [EXTRA_FOOT_MAX_M], in entrambi i
+     * versi. Senza informazioni sulle scale: la durata "senza scale" è la stessa.
+     */
+    private fun addExtraFootpaths(
+        walk: WalkData,
+        stopIds: Array<String>,
+        stopIndex: Map<String, Int>,
+        lat: DoubleArray,
+        lon: DoubleArray,
+        footLists: Array<ArrayList<Triple<Int, Int, Int>>>,
+    ) {
+        val graph = walk.graph
+        val known = BooleanArray(stopIds.size)
+        // Incrocio → fermate agganciate lì (indice negli orari, distanza dall'incrocio).
+        val atNode = HashMap<Int, MutableList<Pair<Int, Double>>>()
+        walk.stopIds.forEachIndexed { k, id ->
+            val i = stopIndex[id] ?: return@forEachIndexed
+            known[i] = true
+            val n = walk.stopNode[k]
+            if (n >= 0) atNode.getOrPut(n) { ArrayList(2) } += i to walk.stopGap[k].toDouble()
+        }
+        val extra = ArrayList<Pair<Int, Pair<Int, Double>>>() // stazione, (incrocio, distanza)
+        for (i in stopIds.indices) {
+            if (known[i]) continue
+            val n = graph.nearestNode(lat[i], lon[i], EXTRA_SNAP_M) ?: continue
+            val g = distanceMeters(lat[i], lon[i], graph.nodeLat[n], graph.nodeLon[n])
+            extra += i to (n to g)
+            atNode.getOrPut(n) { ArrayList(2) } += i to g
+        }
+        val added = HashSet<Long>()
+        fun add(from: Int, to: Int, meters: Double) {
+            if (from == to || !added.add((from.toLong() shl 32) or to.toLong())) return
+            val sec = (meters / WALK_SPEED_MPS).toInt()
+            footLists[from] += Triple(to, sec, sec)
+        }
+        for ((s, nodeGap) in extra) {
+            val (n, g) = nodeGap
+            graph.shortestFrom(n, EXTRA_FOOT_MAX_M).forEachReached { node, d ->
+                atNode[node]?.forEach { (t, tg) ->
+                    val m = d + g + tg
+                    if (m <= EXTRA_FOOT_MAX_M) { add(s, t, m); add(t, s, m) }
+                }
+            }
+        }
+        if (extra.isNotEmpty()) Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, cambi a piedi aggiunti: ${added.size}")
+    }
+
     internal fun indexOf(stopIds: Array<String>): Map<String, Int> =
         HashMap<String, Int>(stopIds.size * 2).apply { stopIds.forEachIndexed { i, s -> put(s, i) } }
 }
@@ -170,7 +240,8 @@ object TimetableLoader {
  * Il nome del file contiene giorno e versione dei dati (GTFS e grafo): se cambiano si ricostruisce.
  */
 object TimetableCache {
-    private const val FORMAT = 3
+    // 4: cambi a piedi anche per le stazioni FL.
+    private const val FORMAT = 4
     private const val PREFIX = "timetable-"
 
     private fun file(context: Context, date: LocalDate, dataKey: String) =

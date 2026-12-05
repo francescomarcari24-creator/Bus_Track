@@ -25,6 +25,10 @@ interface StaticLookup {
 class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : StaticLookup {
 
     private val routes: Map<String, Route> by lazy { loadRoutes() }
+
+    private val hasProfileLengths: Boolean by lazy {
+        db.rawQuery("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'profile_lengths'", null).use { it.moveToFirst() }
+    }
     private val tripCache = object : LinkedHashMap<String, Trip?>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Trip?>) = size > 4000
     }
@@ -55,14 +59,14 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             if (c.moveToFirst()) c.toStop() else null
         }
 
-    /** Cerca fermate per nome o codice palina. */
+    /** Cerca fermate per nome o codice palina; le stazioni FL che corrispondono vengono prima. */
     fun searchStops(query: String, limit: Int = 50): List<Stop> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val like = "%" + q.replace("%", "").replace("_", "") + "%"
         return db.rawQuery(
             "$STOP_SELECT WHERE code = ? OR stop_id = ? OR name LIKE ? " +
-                "ORDER BY (code = ?) DESC, name LIMIT ?",
+                "ORDER BY (code IS ?) DESC, (stop_id GLOB 'S[0-9][0-9][0-9][0-9][0-9]') DESC, name LIMIT ?",
             arrayOf(q, q, like, q, limit.toString()),
         ).use { c -> buildList { while (c.moveToNext()) add(c.toStop()) } }
     }
@@ -113,7 +117,19 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
      * Gli orari GTFS sono relativi al "giorno di servizio" e possono superare le 24:00,
      * quindi si interrogano sia il giorno corrente sia quello precedente.
      */
-    fun scheduledArrivals(stopId: String, fromEpoch: Long, toEpoch: Long, limit: Int = 30): List<Arrival> {
+    fun scheduledArrivals(
+        stopId: String,
+        fromEpoch: Long,
+        toEpoch: Long,
+        limit: Int = 30,
+        /** Solo le corse che ripartono dalla fermata (non quelle che ci finiscono): tabellone dei treni. */
+        departuresOnly: Boolean = false,
+    ): List<Arrival> {
+        // Tabella presente solo se ci sono i treni (profili lunghi quanto: vedi tools/build_trains_db.py).
+        val onlyDepartures = departuresOnly && hasProfileLengths
+        val departureJoin = if (onlyDepartures) {
+            "JOIN profile_lengths pl ON pl.profile_id = ps.profile_id AND ps.idx < pl.stop_count - 1"
+        } else ""
         val firstDay = Instant.ofEpochSecond(fromEpoch).atZone(ROME).toLocalDate().minusDays(1)
         val lastDay = Instant.ofEpochSecond(toEpoch).atZone(ROME).toLocalDate()
         val result = mutableListOf<Arrival>()
@@ -126,6 +142,7 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
                 """
                 SELECT t.trip_id, t.route_id, t.headsign, t.start_sec + ps.offset_sec AS sec, t.service_id
                 FROM profile_stops ps
+                $departureJoin
                 JOIN trips t ON t.profile_id = ps.profile_id
                 JOIN calendar_dates c ON c.service_id = t.service_id AND c.date = ?
                 WHERE ps.stop_id = ? AND sec BETWEEN CAST(? AS INTEGER) AND CAST(? AS INTEGER)
@@ -138,8 +155,9 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             ).use { c ->
                 while (c.moveToNext()) {
                     val routeId = c.getString(1)
+                    val tripId = c.getString(0)
                     result += Arrival(
-                        tripId = c.getString(0),
+                        tripId = tripId,
                         routeId = routeId,
                         routeLabel = routes[routeId]?.label ?: routeId,
                         headsign = c.getStringOrNull(2),
@@ -149,6 +167,7 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
                         vehicleId = null,
                         isRealtime = false,
                         serviceId = c.getString(4),
+                        trainNumber = trainNumberOf(tripId),
                     )
                 }
             }
@@ -283,6 +302,11 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
 
         /** Database costruito sul telefono dall'aggiornamento automatico (vedi GtfsUpdater). */
         private const val DOWNLOADED_NAME = "gtfs-downloaded.db"
+        /** Treni regionali FL (tools/build_trains_db.py): incluso nell'app e scaricato (TrainsUpdater). */
+        private const val TRAINS_ASSET_NAME = "trains.db"
+        private const val TRAINS_DOWNLOADED_NAME = "trains-downloaded.db"
+        /** Database usato dall'app: quello di Roma Mobilità con dentro anche i treni FL. */
+        private const val MERGED_NAME = "gtfs-merged.db"
         /** Versione dello schema che questa versione dell'app sa leggere. */
         const val SCHEMA_VERSION = 5
 
@@ -292,6 +316,13 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             val feedEndDate: String,
             val sourceMd5: String?,
             val builtAt: String,
+            /** Solo database dei treni (o unito): identificativo del file NeTEx sul NAP e date. */
+            val sourceId: String? = null,
+            val trainsSourceId: String? = null,
+            val trainsBuiltAt: String? = null,
+            val trainsFeedEndDate: String? = null,
+            /** Database unito: da quale database di Roma Mobilità è stato fatto. */
+            val mergedBase: String? = null,
         )
 
         fun readInfo(file: File): DbInfo? {
@@ -306,6 +337,11 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
                         feedEndDate = meta["feed_end_date"].orEmpty(),
                         sourceMd5 = meta["source_md5"],
                         builtAt = meta["built_at"].orEmpty(),
+                        sourceId = meta["source_id"],
+                        trainsSourceId = meta["trains_source_id"],
+                        trainsBuiltAt = meta["trains_built_at"],
+                        trainsFeedEndDate = meta["trains_feed_end_date"],
+                        mergedBase = meta["merged_base"],
                     )
                 }
             }.getOrNull()
@@ -318,19 +354,28 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
         fun shared(context: Context): GtfsStaticDb =
             shared ?: synchronized(lock) { shared ?: open(context.applicationContext).also { shared = it } }
 
-        /** Info del database che l'app sta usando (o userebbe all'apertura). */
-        fun currentInfo(context: Context): DbInfo? = readInfo(chooseFile(context.applicationContext))
+        /** Info del database di Roma Mobilità in uso (per l'aggiornamento automatico del GTFS). */
+        fun currentInfo(context: Context): DbInfo? = readInfo(chooseBase(context.applicationContext))
+
+        /** Info del database dei treni in uso (per l'aggiornamento automatico degli orari Trenitalia). */
+        fun currentTrainsInfo(context: Context): DbInfo? = chooseTrains(context.applicationContext)?.let(::readInfo)
 
         /**
-         * Installa un database appena costruito e fa passare l'app al nuovo: la prossima richiesta
-         * lo apre; il vecchio si chiude dopo un minuto, per non interrompere letture in corso.
+         * Installa un database di Roma Mobilità appena costruito e fa passare l'app al nuovo: la prossima
+         * richiesta lo apre (unendoci i treni); il vecchio si chiude dopo un minuto, per non interrompere
+         * letture in corso.
          */
-        fun installDownloaded(context: Context, built: File) {
-            val target = File(context.noBackupFilesDir, DOWNLOADED_NAME)
+        fun installDownloaded(context: Context, built: File) = install(context, built, DOWNLOADED_NAME)
+
+        /** Come [installDownloaded], per il database dei treni FL. */
+        fun installTrains(context: Context, built: File) = install(context, built, TRAINS_DOWNLOADED_NAME)
+
+        private fun install(context: Context, built: File, name: String) {
+            val target = File(context.noBackupFilesDir, name)
             val tmp = File(target.path + ".tmp")
             built.copyTo(tmp, overwrite = true)
             check(tmp.renameTo(target) || (target.delete() && tmp.renameTo(target))) {
-                "Impossibile installare $DOWNLOADED_NAME"
+                "Impossibile installare $name"
             }
             synchronized(lock) {
                 val old = shared
@@ -343,30 +388,111 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             }
         }
 
-        /**
-         * Copia l'asset se manca o se l'app è stata aggiornata; restituisce il database più
-         * recente tra quello incluso nell'app e quello scaricato.
-         */
-        private fun chooseFile(context: Context): File {
-            val asset = File(context.noBackupFilesDir, ASSET_NAME)
+        /** Copia un asset nella cartella privata se manca o se l'app è stata aggiornata. */
+        private fun copyAsset(context: Context, name: String): File {
+            val asset = File(context.noBackupFilesDir, name)
             val appUpdatedAt = context.packageManager
                 .getPackageInfo(context.packageName, 0).lastUpdateTime
             if (!asset.exists() || asset.lastModified() < appUpdatedAt) {
-                val tmp = File(asset.parentFile, "$ASSET_NAME.tmp")
-                context.assets.open(ASSET_NAME).use { input ->
+                val tmp = File(asset.parentFile, "$name.tmp")
+                context.assets.open(name).use { input ->
                     tmp.outputStream().use { input.copyTo(it) }
                 }
                 check(tmp.renameTo(asset) || (asset.delete() && tmp.renameTo(asset))) {
-                    "Impossibile installare $ASSET_NAME"
+                    "Impossibile installare $name"
                 }
             }
+            return asset
+        }
+
+        /** Il più recente tra il database incluso nell'app e quello scaricato. */
+        private fun newest(asset: File, downloaded: File): File {
             // Lo scaricato vince se questa versione dell'app sa leggerlo ed è più recente
             // (validità più lunga, o stessa validità ma costruito dopo) di quello incluso.
-            val downloaded = File(context.noBackupFilesDir, DOWNLOADED_NAME)
             val d = readInfo(downloaded)?.takeIf { it.schemaVersion == SCHEMA_VERSION } ?: return asset
             val a = readInfo(asset) ?: return downloaded
             val newer = d.feedEndDate > a.feedEndDate || (d.feedEndDate == a.feedEndDate && d.builtAt > a.builtAt)
             return if (newer) downloaded else asset
+        }
+
+        /** Database di Roma Mobilità (bus, tram, metro) da usare. */
+        private fun chooseBase(context: Context): File =
+            newest(copyAsset(context, ASSET_NAME), File(context.noBackupFilesDir, DOWNLOADED_NAME))
+
+        /** Database dei treni FL da usare (null se manca, es. asset assente). */
+        private fun chooseTrains(context: Context): File? {
+            val asset = runCatching { copyAsset(context, TRAINS_ASSET_NAME) }.getOrNull()
+            val downloaded = File(context.noBackupFilesDir, TRAINS_DOWNLOADED_NAME)
+            return when {
+                asset == null -> downloaded.takeIf { readInfo(it)?.schemaVersion == SCHEMA_VERSION }
+                else -> newest(asset, downloaded)
+            }
+        }
+
+        /**
+         * Database usato dall'app: quello di Roma Mobilità con dentro i treni FL (stesse tabelle, id
+         * diversi; i profili orari dei treni vengono spostati dopo quelli dei bus). Si ricostruisce
+         * (~1 s: copia di ~23 MB e qualche migliaio di righe) solo se è cambiato uno dei due; se
+         * l'unione non riesce si usa il solo database di Roma Mobilità.
+         */
+        private fun chooseFile(context: Context): File {
+            val base = chooseBase(context)
+            val trains = chooseTrains(context) ?: return base
+            val baseInfo = readInfo(base) ?: return base
+            val trainsInfo = readInfo(trains)?.takeIf { it.schemaVersion == SCHEMA_VERSION } ?: return base
+            val baseKey = "${base.name}|${baseInfo.sourceMd5}|${baseInfo.builtAt}"
+            val merged = File(context.noBackupFilesDir, MERGED_NAME)
+            readInfo(merged)?.let { m ->
+                if (m.mergedBase == baseKey && m.trainsBuiltAt == trainsInfo.builtAt &&
+                    m.trainsSourceId == trainsInfo.sourceId.orEmpty()
+                ) return merged
+            }
+            return runCatching { merge(base, trains, trainsInfo, baseKey, merged) }
+                .onFailure { android.util.Log.e("BusTrack", "Unione con i treni FL non riuscita", it) }
+                .getOrDefault(base)
+        }
+
+        private fun merge(base: File, trains: File, trainsInfo: DbInfo, baseKey: String, out: File): File {
+            val started = System.nanoTime()
+            val tmp = File(out.path + ".tmp")
+            File(tmp.path + "-journal").delete()
+            base.copyTo(tmp, overwrite = true)
+            SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                db.rawQuery("PRAGMA journal_mode = OFF", null).close()
+                db.execSQL("ATTACH DATABASE ? AS t", arrayOf(trains.path))
+                val offset = db.rawQuery("SELECT COALESCE(MAX(profile_id), -1) + 1 FROM main.profile_stops", null)
+                    .use { it.moveToFirst(); it.getLong(0) }
+                db.beginTransaction()
+                try {
+                    for (table in listOf("routes", "stops", "route_patterns", "route_shapes", "calendar_dates", "stop_routes")) {
+                        db.execSQL("INSERT OR IGNORE INTO main.$table SELECT * FROM t.$table")
+                    }
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO main.trips SELECT trip_id, route_id, headsign, direction_id, service_id, " +
+                            "profile_id + $offset, start_sec FROM t.trips"
+                    )
+                    db.execSQL(
+                        "INSERT OR IGNORE INTO main.profile_stops SELECT stop_id, profile_id + $offset, idx, offset_sec FROM t.profile_stops"
+                    )
+                    db.execSQL("CREATE TABLE IF NOT EXISTS main.profile_lengths (profile_id INTEGER PRIMARY KEY, stop_count INTEGER NOT NULL)")
+                    db.execSQL("INSERT OR IGNORE INTO main.profile_lengths SELECT profile_id + $offset, stop_count FROM t.profile_lengths")
+                    val meta = db.compileStatement("INSERT OR REPLACE INTO main.meta VALUES (?, ?)")
+                    listOf(
+                        "merged_base" to baseKey,
+                        "trains_source_id" to trainsInfo.sourceId.orEmpty(),
+                        "trains_built_at" to trainsInfo.builtAt,
+                        "trains_feed_end_date" to trainsInfo.feedEndDate,
+                    ).forEach { (k, v) -> meta.bindString(1, k); meta.bindString(2, v); meta.executeInsert() }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+                db.execSQL("DETACH DATABASE t")
+            }
+            File(tmp.path + "-journal").delete()
+            check(tmp.renameTo(out) || (out.delete() && tmp.renameTo(out))) { "Impossibile installare $MERGED_NAME" }
+            android.util.Log.i("BusTrack", "Treni FL uniti al database in ${(System.nanoTime() - started) / 1_000_000} ms")
+            return out
         }
 
         /** Da chiamare fuori dal main thread: la prima volta copia ~23 MB. */

@@ -128,6 +128,9 @@ class WalkTree(
 ) {
     fun distanceTo(node: Int): Double? = dist[node]
 
+    /** Ogni nodo raggiunto, con la sua distanza in metri. */
+    fun forEachReached(action: (node: Int, meters: Double) -> Unit) = dist.forEach { (n, d) -> action(n, d) }
+
     /** Archi dal nodo di partenza a [node], nell'ordine di percorrenza (vuoto se coincidono). */
     fun pathTo(node: Int): List<WalkStep>? {
         if (node !in dist) return null

@@ -23,38 +23,62 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
- * Controllo giornaliero del GTFS statico (vedi [GtfsUpdater]). Il controllo dell'MD5 è leggero;
- * download (48 MB) e ricostruzione (1–3 minuti) avvengono solo se è uscito un GTFS nuovo, in
+ * Controllo giornaliero del GTFS statico (vedi [GtfsUpdater]) e degli orari Trenitalia dei treni FL
+ * (vedi [TrainsUpdater]). I controlli sono leggeri; download (48 MB e 14 MB) e ricostruzione
+ * (1–3 minuti) avvengono solo se sono usciti dati nuovi, in
  * primo piano con una notifica discreta, e su rete a consumo solo se i dati attuali stanno per scadere.
  */
 class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val force = inputData.getBoolean(KEY_FORCE, false)
-        try {
-            runCatching { setForeground(foregroundInfo()) }
-            val outcome = when (val result = GtfsUpdater(applicationContext).run(force)) {
-                GtfsUpdater.Result.UpToDate -> {
-                    Log.i(TAG, "GTFS già aggiornato")
-                    OUTCOME_UP_TO_DATE
+        val only = inputData.getString(KEY_ONLY)
+        runCatching { setForeground(foregroundInfo()) }
+        // Due controlli indipendenti: orari di Roma Mobilità (bus, tram, metro) e orari Trenitalia (treni FL).
+        val outcomes = ArrayList<String>()
+        var failures = 0
+        if (only != ONLY_TRAINS) {
+            try {
+                outcomes += when (val result = GtfsUpdater(applicationContext).run(force)) {
+                    GtfsUpdater.Result.UpToDate -> OUTCOME_UP_TO_DATE.also { Log.i(TAG, "GTFS già aggiornato") }
+                    GtfsUpdater.Result.WaitingForWifi -> OUTCOME_WAITING_WIFI.also {
+                        Log.i(TAG, "GTFS nuovo disponibile: si aspetta il Wi-Fi")
+                        enqueueOnWifi(applicationContext)
+                    }
+                    is GtfsUpdater.Result.Updated -> OUTCOME_UPDATED.also { Log.i(TAG, "GTFS aggiornato, valido fino al ${result.feedEndDate}") }
                 }
-                GtfsUpdater.Result.WaitingForWifi -> {
-                    Log.i(TAG, "GTFS nuovo disponibile: si aspetta il Wi-Fi")
-                    enqueueOnWifi(applicationContext)
-                    OUTCOME_WAITING_WIFI
-                }
-                is GtfsUpdater.Result.Updated -> {
-                    Log.i(TAG, "GTFS aggiornato, valido fino al ${result.feedEndDate}")
-                    OUTCOME_UPDATED
-                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Aggiornamento GTFS fallito", e)
+                failures++
             }
-            Result.success(workDataOf(KEY_OUTCOME to outcome))
-        } catch (e: Exception) {
-            Log.w(TAG, "Aggiornamento GTFS fallito", e)
+        }
+        if (only != ONLY_GTFS) {
+            try {
+                outcomes += when (val result = TrainsUpdater(applicationContext).run(force)) {
+                    TrainsUpdater.Result.UpToDate -> OUTCOME_UP_TO_DATE.also { Log.i(TAG, "Orari dei treni già aggiornati") }
+                    TrainsUpdater.Result.WaitingForWifi -> OUTCOME_WAITING_WIFI.also {
+                        Log.i(TAG, "Orari dei treni nuovi disponibili: si aspetta il Wi-Fi")
+                        enqueueOnWifi(applicationContext)
+                    }
+                    is TrainsUpdater.Result.Updated -> OUTCOME_UPDATED.also { Log.i(TAG, "Orari dei treni aggiornati, validi fino al ${result.feedEndDate}") }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Aggiornamento degli orari dei treni fallito", e)
+                failures++
+            }
+        }
+        if (failures > 0 && outcomes.none { it == OUTCOME_UPDATED }) {
             // Controllo chiesto a mano: si dice subito che non è andato. Quello automatico riprova
             // più tardi (attesa crescente), al massimo qualche volta: poi c'è il controllo del giorno dopo.
             if (!inputData.getBoolean(KEY_MANUAL, false) && runAttemptCount < 3) Result.retry()
             else Result.failure(workDataOf(KEY_OUTCOME to OUTCOME_FAILED))
+        } else {
+            val outcome = when {
+                OUTCOME_UPDATED in outcomes -> OUTCOME_UPDATED
+                OUTCOME_WAITING_WIFI in outcomes -> OUTCOME_WAITING_WIFI
+                else -> OUTCOME_UP_TO_DATE
+            }
+            Result.success(workDataOf(KEY_OUTCOME to outcome))
         }
     }
 
@@ -64,13 +88,13 @@ class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Aggiornamento orari", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Download e preparazione dei nuovi orari di Roma Mobilità"
+                description = "Download e preparazione dei nuovi orari di Roma Mobilità e Trenitalia"
             }
         )
         val n = Notification.Builder(applicationContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_bus_notification)
             .setContentTitle("Aggiorno orari e fermate")
-            .setContentText("Roma Mobilità ha pubblicato nuovi dati")
+            .setContentText("Controllo i nuovi dati di Roma Mobilità e Trenitalia")
             .setOngoing(true)
             .build()
         return ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -82,6 +106,10 @@ class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
         private const val NOTIFICATION_ID = 1101
         private const val KEY_FORCE = "force"
         private const val KEY_MANUAL = "manual"
+        private const val KEY_ONLY = "only"
+        /** Per le prove: solo uno dei due aggiornamenti. */
+        const val ONLY_GTFS = "gtfs"
+        const val ONLY_TRAINS = "trains"
         const val KEY_OUTCOME = "outcome"
         const val OUTCOME_UP_TO_DATE = "up_to_date"
         const val OUTCOME_WAITING_WIFI = "waiting_wifi"
@@ -121,9 +149,9 @@ class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
         }
 
         /** Aggiornamento immediato (prove): con [force] ricostruisce anche se l'MD5 non è cambiato. */
-        fun runNow(context: Context, force: Boolean) {
+        fun runNow(context: Context, force: Boolean, only: String? = null) {
             val request = OneTimeWorkRequestBuilder<GtfsUpdateWorker>()
-                .setInputData(workDataOf(KEY_FORCE to force, KEY_MANUAL to true))
+                .setInputData(workDataOf(KEY_FORCE to force, KEY_MANUAL to true, KEY_ONLY to only))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(NOW_NAME, ExistingWorkPolicy.REPLACE, request)
         }

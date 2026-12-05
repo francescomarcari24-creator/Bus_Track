@@ -86,7 +86,7 @@ class StopWidgetConfigActivity : ComponentActivity() {
                             else -> LazyColumn {
                                 items(list, key = { it.id }) { stop ->
                                     AppListItem(
-                                        supportingContent = { Text("Palina ${stop.code ?: stop.id}") },
+                                        supportingContent = { Text(stop.kindLabel) },
                                         modifier = Modifier.clickable { scope.launch { choose(appWidgetId, stop) } },
                                     ) { Text(stop.name) }
                                 }

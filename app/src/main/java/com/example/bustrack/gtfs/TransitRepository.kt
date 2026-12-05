@@ -18,6 +18,10 @@ object RomeFeeds {
 }
 
 private const val TAG = "BusTrack"
+/** Finestra del tabellone dei treni (sono meno frequenti dei bus). */
+private const val TRAIN_WINDOW_SECONDS = 3 * 3600L
+/** Quanto indietro guardare negli orari dei treni: un treno in ritardo non ancora partito resta in elenco. */
+private const val TRAIN_LATE_SECONDS = 90 * 60L
 
 class TransitRepository(private val context: Context) {
 
@@ -93,6 +97,7 @@ class TransitRepository(private val context: Context) {
     ): StopArrivals {
         val p = parser()
         val db = static()
+        if (isTrainStationId(stopId)) return trainDeparturesAt(db, stopId, nowEpochSeconds, maxOf(windowSeconds, TRAIN_WINDOW_SECONDS))
         return withContext(Dispatchers.IO) {
             val snapshot = runCatching { fetch(RomeFeeds.TRIP_UPDATES) { p.parseTripUpdates(it) } }
             val live = snapshot.map { s ->
@@ -129,6 +134,40 @@ class TransitRepository(private val context: Context) {
             )
         }
     }
+
+    /**
+     * Tabellone delle partenze di una stazione FL: orari programmati Trenitalia (corse che ripartono
+     * dalla stazione) con ritardo e binario da ViaggiaTreno, abbinati per numero del treno. Un treno in
+     * ritardo resta in elenco finché non parte (orario programmato + ritardo). Se ViaggiaTreno non
+     * risponde restano gli orari programmati.
+     */
+    private suspend fun trainDeparturesAt(db: GtfsStaticDb, stopId: String, now: Long, windowSeconds: Long): StopArrivals =
+        withContext(Dispatchers.IO) {
+            val scheduled = db.scheduledArrivals(stopId, now - TRAIN_LATE_SECONDS, now + windowSeconds, limit = 150, departuresOnly = true)
+            // Due richieste: i treni partiti poco fa (ancora in ritardo) e quelli dell'ora successiva;
+            // ViaggiaTreno restituisce circa le due ore dopo l'orario chiesto, con un tetto di righe.
+            val live = runCatching {
+                (ViaggiaTreno.departures(stopId, now - 30 * 60) + ViaggiaTreno.departures(stopId, now + 60 * 60))
+                    .groupBy { it.trainNumber }
+            }.onFailure { Log.w(TAG, "ViaggiaTreno non disponibile: ${it.message}") }
+            val byNumber = live.getOrNull()
+            val arrivals = scheduled.mapNotNull { a ->
+                val d = a.trainNumber?.let { n -> byNumber?.get(n) }
+                    ?.minByOrNull { kotlin.math.abs(it.scheduled - a.time) }
+                    ?.takeIf { kotlin.math.abs(it.scheduled - a.time) < 3600 }
+                val delay = d?.takeIf { !it.notDeparted }?.delayMinutes
+                val shown = a.copy(
+                    time = a.time + (delay ?: 0) * 60L,
+                    delaySeconds = delay?.times(60),
+                    isRealtime = delay != null,
+                    platform = d?.platform,
+                    cancelled = d?.cancelled == true,
+                )
+                // Senza ritardo noto: solo i treni non ancora partiti secondo l'orario.
+                shown.takeIf { it.time >= now - 60 && (delay != null || a.time >= now - 60) }
+            }.sortedBy { it.time }.take(40)
+            StopArrivals(arrivals = arrivals, realtimeAvailable = live.isSuccess, feedTimestamp = null)
+        }
 
     /** Previsioni live di tutte le corse (feed TripUpdates), per seguire i mezzi di una navigazione. */
     suspend fun tripUpdates(): RealtimeSnapshot<Arrival> {

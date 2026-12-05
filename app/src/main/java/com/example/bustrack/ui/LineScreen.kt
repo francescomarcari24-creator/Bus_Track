@@ -122,7 +122,11 @@ fun LineScreen(line: LineState, vm: TransitViewModel) {
                 modifier = Modifier.padding(start = 12.dp).weight(1f),
             )
         }
-        val status = when (val v = line.vehicles) {
+        // Treni FL: nessuna posizione live (solo ritardi e binari nel tabellone di ogni stazione).
+        val isTrain = line.route.type == 2
+        val status = if (isTrain) {
+            "Linea ${line.route.label} · Trenitalia · ${line.route.longName.orEmpty()}\nTocca una stazione per le partenze con ritardi e binari"
+        } else when (val v = line.vehicles) {
             Load.Idle, Load.Loading -> "Cerco i mezzi in servizio…"
             is Load.Failed -> "Posizioni live non disponibili"
             is Load.Ready -> buildString {

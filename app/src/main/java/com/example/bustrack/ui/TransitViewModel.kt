@@ -437,6 +437,14 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
         val route = line.route
         val pattern = line.pattern
         lineJob?.cancel()
+        if (route.type == 2) {
+            // Treni FL: nessuna posizione live da scaricare (il feed dei mezzi è solo di Roma Mobilità).
+            lineJob = viewModelScope.launch {
+                before()
+                _stops.update { s -> s.line?.let { s.copy(line = it.copy(vehicles = Load.Ready(emptyList()))) } ?: s }
+            }
+            return
+        }
         lineJob = viewModelScope.launch {
             before()
             var first = manual
@@ -595,7 +603,8 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
                     // Se un refresh fallisce, mantieni gli ultimi arrivi noti.
                     if (result is Load.Failed && s.arrivals is Load.Ready) s else s.copy(arrivals = result)
                 }
-                delay(liveDelayMs(feedTs))
+                // Stazioni FL: ritardi da ViaggiaTreno, senza orario di pubblicazione: ogni minuto.
+                delay(if (stop.isTrainStation) TRAIN_REFRESH_MS else liveDelayMs(feedTs))
             }
         }
     }
@@ -687,6 +696,8 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
 
         private val ROME: java.time.ZoneId = java.time.ZoneId.of("Europe/Rome")
         const val REFRESH_ARRIVALS = "arrivals"
+        /** Aggiornamento del tabellone di una stazione FL (ViaggiaTreno). */
+        const val TRAIN_REFRESH_MS = 60_000L
         const val REFRESH_LINE = "line"
         const val REFRESH_VEHICLES = "vehicles"
         const val REFRESH_ALERTS = "alerts"

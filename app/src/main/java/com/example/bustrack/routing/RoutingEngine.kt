@@ -30,10 +30,12 @@ object RoutingEngine {
             val today = LocalDate.now(rome)
             val gtfs = GtfsStaticDb.shared(context)
             // Versione dei dati: cambia con un nuovo GTFS (aggiornato dall'app) o un nuovo grafo.
+            // (anche gli orari dei treni FL, uniti allo stesso database).
             val gtfsVersion = runCatching {
-                gtfs.db.rawQuery("SELECT value FROM meta WHERE key = 'source_md5'", null).use { c ->
-                    if (c.moveToFirst()) c.getString(0) else ""
-                }
+                gtfs.db.rawQuery(
+                    "SELECT key, value FROM meta WHERE key IN ('source_md5', 'trains_source_id', 'trains_built_at') ORDER BY key",
+                    null,
+                ).use { c -> buildString { while (c.moveToNext()) append(c.getString(1)).append('/') } }
             }.getOrDefault("")
             val dataKey = "$gtfsVersion|walk2"
             val key = "$today|$dataKey"
@@ -47,7 +49,7 @@ object RoutingEngine {
             gtfs.db.rawQuery("SELECT stop_id, lat, lon FROM stops", null).use { c ->
                 while (c.moveToNext()) day.stopIndex[c.getString(0)]?.let { i -> lat[i] = c.getDouble(1); lon[i] = c.getDouble(2) }
             }
-            val (node, gap) = stopNodes(w, day)
+            val (node, gap) = stopNodes(w, day, lat, lon)
             RoutePlanner(w.graph, day, lat, lon, today.atStartOfDay(rome).toEpochSecond(), node, gap).also {
                 planner = it
                 plannerKey = key

@@ -14,6 +14,7 @@ import java.time.ZoneId
  * Solo debug: calcola un viaggio tra due punti e scrive tempi e risultato nel log (tag BusTrack).
  * `adb shell am broadcast -a com.example.bustrack.DEBUG_PLAN -p com.example.bustrack
  *   --ef fromLat 41.9010 --ef fromLon 12.5010 --ef toLat 41.9022 --ef toLon 12.4573`
+ * Facoltativo `--el at <epoch secondi>`: partenza a quell'ora di oggi invece che adesso.
  */
 class DebugPlanReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -30,7 +31,7 @@ class DebugPlanReceiver : BroadcastReceiver() {
                 val result = planner.plan(
                     intent.getFloatExtra("fromLat", 0f).toDouble(), intent.getFloatExtra("fromLon", 0f).toDouble(),
                     intent.getFloatExtra("toLat", 0f).toDouble(), intent.getFloatExtra("toLon", 0f).toDouble(),
-                    System.currentTimeMillis() / 1000,
+                    intent.getLongExtra("at", System.currentTimeMillis() / 1000),
                 )
                 val t3 = System.nanoTime()
                 Log.i("BusTrack", "PLAN carico dati ${(t1 - t0) / 1_000_000} ms, preparo ${(t2 - t1) / 1_000_000} ms, ricerca ${(t3 - t2) / 1_000_000} ms")

@@ -227,7 +227,7 @@ class NavigationModel(
         val q = query.trim()
         if (q.length < 2) return emptyList()
         val stops = runCatching { repo.searchStops(q) }.getOrDefault(emptyList()).take(4).map {
-            Place(it.name, "Palina ${it.code ?: it.id}", it.lat, it.lon, PlaceKind.STOP)
+            Place(it.name, it.kindLabel, it.lat, it.lon, PlaceKind.STOP)
         }
         val places = geocode(q).filter { p -> stops.none { distanceMeters(it.lat, it.lon, p.lat, p.lon) < 30 } }
         return places + stops
@@ -274,7 +274,7 @@ class NavigationModel(
             delay(250)
             _state.update { it.copy(suggestField = field, searchingPlaces = true) }
             val stops = runCatching { repo.searchStops(q) }.getOrDefault(emptyList()).take(5).map {
-                Place(it.name, "Palina ${it.code ?: it.id}", it.lat, it.lon, PlaceKind.STOP)
+                Place(it.name, it.kindLabel, it.lat, it.lon, PlaceKind.STOP)
             }
             _state.update { it.copy(suggestions = stops, suggestField = field) }
             // Indirizzi e luoghi dopo le fermate: arrivano più tardi e non spostano le righe già viste.

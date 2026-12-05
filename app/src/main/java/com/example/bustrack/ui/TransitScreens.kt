@@ -457,7 +457,7 @@ private fun StopsPageContent(page: StopsPage, state: StopsState, favorites: Favo
                 // Navigazione fino a questa fermata (scheda Nav, percorsi già calcolati).
                 val navigateTo = LocalNavigateTo.current
                 RoundButton(onClick = {
-                    navigateTo(Place(selected.name, "Palina ${selected.code ?: selected.id}", selected.lat, selected.lon, PlaceKind.STOP))
+                    navigateTo(Place(selected.name, selected.kindLabel, selected.lat, selected.lon, PlaceKind.STOP))
                 }) {
                     Icon(DirectionsIcon, contentDescription = "Naviga fino a questa fermata", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -470,7 +470,7 @@ private fun StopsPageContent(page: StopsPage, state: StopsState, favorites: Favo
             // Aria tra i tasti tondi e il titolo.
             Spacer(Modifier.height(12.dp))
             Text(selected.name, style = MaterialTheme.typography.headlineSmall)
-            Text("Palina ${selected.code ?: selected.id}", style = MaterialTheme.typography.bodyMedium)
+            Text(selected.kindLabel, style = MaterialTheme.typography.bodyMedium)
             if (state.routes.isNotEmpty()) {
                 Text(
                     "Linee: " + state.routes.joinToString(" · ") { it.label },
@@ -502,8 +502,14 @@ private fun StopsPageContent(page: StopsPage, state: StopsState, favorites: Favo
                                 )
                             }
                         }
+                        if (selected.isTrainStation) {
+                            // Stazione FL: tabellone delle partenze (orario, treno, binario, ritardo).
+                            item(key = "board-title") { SectionTitle("Partenze") }
+                        }
                         if (result.arrivals.isEmpty()) {
-                            item(key = "empty") { Text("Nessun passaggio nelle prossime 2 ore") }
+                            item(key = "empty") {
+                                Text(if (selected.isTrainStation) "Nessun treno in partenza nelle prossime 3 ore" else "Nessun passaggio nelle prossime 2 ore")
+                            }
                         } else {
                             items(result.arrivals, key = { it.tripId + it.time }) { a ->
                                 ArrivalRow(
@@ -607,7 +613,7 @@ private fun StopsPageContent(page: StopsPage, state: StopsState, favorites: Favo
             OutlinedTextField(
                 value = state.query,
                 onValueChange = vm::onQueryChange,
-                label = { Text("Cerca linea, fermata o numero palina") },
+                label = { Text("Cerca linea, fermata, stazione o palina") },
                 singleLine = true,
                 shape = CardCorner,
                 modifier = Modifier
@@ -726,7 +732,7 @@ private fun StopsPageContent(page: StopsPage, state: StopsState, favorites: Favo
                 }
                 items(state.results, key = { it.id }) { stop ->
                     AppListItem(
-                        supportingContent = { Text("Palina ${stop.code ?: stop.id}") },
+                        supportingContent = { Text(stop.kindLabel) },
                         modifier = Modifier.clickable(
                             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                             indication = null,
@@ -849,7 +855,7 @@ private fun RecentSearchesPanel(
                                 },
                             ) { Text("Linea ${item.label}") }
                             is com.example.bustrack.favorites.RecentItem.Stop -> AppListItem(
-                                supportingContent = { Text("Palina ${item.code ?: item.id}") },
+                                supportingContent = { Text(com.example.bustrack.gtfs.stopKindLabel(item.id, item.code)) },
                                 // Niente effetto al tocco, come per le linee del pannello.
                                 modifier = Modifier.clickable(
                                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -866,6 +872,10 @@ private fun RecentSearchesPanel(
 
 @Composable
 private fun ArrivalRow(a: Arrival, watched: Boolean, onWatch: () -> Unit, onClick: () -> Unit) {
+    if (a.trainNumber != null) {
+        TrainDepartureRow(a, onClick)
+        return
+    }
     val now = System.currentTimeMillis() / 1000
     val minutes = ((a.time - now) / 60).coerceAtLeast(0)
     AppListItem(
@@ -1380,7 +1390,7 @@ private fun LazyListScope.favoritesSection(favorites: FavoritesState, vm: Transi
         items(favorites.stops, key = { "fav-stop-" + it.id }) { stop ->
             val key = "fav-stop-" + stop.id
             AppListItem(
-                supportingContent = { Text("Palina ${stop.code ?: stop.id}") },
+                supportingContent = { Text(stop.kindLabel) },
                 modifier = Modifier
                     .then(if (reorder.draggingKey == key) Modifier else Modifier.animateItem())
                     .reorderable(reorder, key, stopKeys, vm::moveFavoriteStop)
@@ -1521,7 +1531,7 @@ private fun LazyListScope.nearbySection(
             AppListItem(
                 supportingContent = {
                     Text(
-                        "Palina ${near.stop.code ?: near.stop.id}" +
+                        near.stop.kindLabel +
                             near.routes.takeIf { it.isNotEmpty() }?.let { r -> " · Linee: " + r.joinToString(" · ") { it.label } }.orEmpty(),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -1580,6 +1590,60 @@ internal fun SectionTitle(text: String, alignToListItems: Boolean = false) {
         // che parte dopo i 16 dp di margine interno delle righe.
         modifier = Modifier.padding(start = if (alignToListItems) ListItemInset else 0.dp, top = 16.dp, bottom = 4.dp),
     )
+}
+
+/**
+ * Riga del tabellone di una stazione FL: linea, destinazione, orario di partenza (programmato, e
+ * previsto se in ritardo), numero del treno e binario. Verde = ritardo da ViaggiaTreno.
+ */
+@Composable
+private fun TrainDepartureRow(a: Arrival, onClick: () -> Unit) {
+    val now = System.currentTimeMillis() / 1000
+    val minutes = ((a.time - now) / 60).coerceAtLeast(0)
+    val scheduled = a.time - (a.delaySeconds ?: 0)
+    AppListItem(
+        modifier = Modifier.clickable(onClick = onClick),
+        leadingContent = { RouteBadge(a.routeLabel, live = a.isRealtime) },
+        supportingContent = {
+            // Orario programmato e numero del treno; lo stato solo se c'è il dato live (il grigio
+            // indica già l'orario programmato), così la riga sta su una linea.
+            val delay = a.delaySeconds
+            val status = when {
+                a.cancelled -> " · soppresso"
+                !a.isRealtime -> ""
+                delay == null || delay < 60 -> " · in orario"
+                else -> " · +${delay / 60} min"
+            }
+            Text(
+                HHMM.format(Instant.ofEpochSecond(scheduled)) + " · Treno ${a.trainNumber}" + status,
+                color = when {
+                    a.cancelled -> MaterialTheme.colorScheme.error
+                    a.isRealtime -> LiveTheme.colors.live
+                    else -> Color.Unspecified
+                },
+            )
+        },
+        trailingContent = {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    if (minutes == 0L) "ora" else "$minutes'",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (a.isRealtime) FontWeight.Bold else FontWeight.Normal,
+                    color = if (a.isRealtime) LiveTheme.colors.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                a.platform?.let {
+                    Text("Bin. $it", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        },
+    ) {
+        Text(
+            a.headsign ?: "—",
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textDecoration = if (a.cancelled) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+        )
+    }
 }
 
 /** Margine interno a sinistra delle righe (AppListItem): i titoli sopra le righe si allineano qui. */

@@ -132,11 +132,22 @@ enum class NavPointKind { START, BOARD, TRANSFER, ALIGHT, END }
 /** Palina o estremo del percorso; [color] (ARGB) = colore della linea, se null quello del ruolo. */
 class NavPoint(val lat: Double, val lon: Double, val label: String, val kind: NavPointKind, val color: Int? = null)
 
-/** Colori ufficiali delle linee della metropolitana di Roma (per numero di linea). */
+/**
+ * Colori delle linee su ferro: metropolitana di Roma (colori ufficiali) e treni regionali FL (gli
+ * stessi di tools/build_trains_db.py, uno per linea, per distinguerle a colpo d'occhio).
+ */
 fun metroColor(label: String): Int? = when (label.uppercase()) {
     "MEA" -> 0xFFF7941D.toInt() // A arancione
     "MEB", "MEB1" -> 0xFF0067B1.toInt() // B blu
     "MEC" -> 0xFF00843D.toInt() // C verde scuro
+    "FL1" -> 0xFF6BB33F.toInt()
+    "FL2" -> 0xFFE2007A.toInt()
+    "FL3" -> 0xFF008D8C.toInt()
+    "FL4" -> 0xFFF2A900.toInt()
+    "FL5" -> 0xFFF08A00.toInt()
+    "FL6" -> 0xFF7A5195.toInt()
+    "FL7" -> 0xFFD7262D.toInt()
+    "FL8" -> 0xFF3E8EDE.toInt()
     else -> null
 }
 
@@ -909,7 +920,7 @@ private fun StopCard(stop: Stop, loadRoutes: suspend (Stop) -> List<Route>, onOp
     Card(modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Text(stop.name, style = MaterialTheme.typography.titleMedium)
-            Text("Palina ${stop.code ?: stop.id}", style = MaterialTheme.typography.bodySmall)
+            Text(stop.kindLabel, style = MaterialTheme.typography.bodySmall)
             routes?.takeIf { it.isNotEmpty() }?.let { list ->
                 Text(
                     "Linee: " + list.joinToString(" · ") { it.label },
@@ -924,7 +935,7 @@ private fun StopCard(stop: Stop, loadRoutes: suspend (Stop) -> List<Route>, onOp
                 // Navigazione fino a questa fermata (scheda Nav con i percorsi già calcolati).
                 val navigateTo = LocalNavigateTo.current
                 TextButton(onClick = {
-                    navigateTo(Place(stop.name, "Palina ${stop.code ?: stop.id}", stop.lat, stop.lon, PlaceKind.STOP))
+                    navigateTo(Place(stop.name, stop.kindLabel, stop.lat, stop.lon, PlaceKind.STOP))
                 }) {
                     Icon(DirectionsIcon, contentDescription = null, modifier = androidx.compose.ui.Modifier.padding(end = 6.dp))
                     Text("Naviga")

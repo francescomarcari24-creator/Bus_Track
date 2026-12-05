@@ -17,7 +17,27 @@ data class Stop(
     val name: String,
     val lat: Double,
     val lon: Double,
-)
+) {
+    /** Stazione dei treni regionali (linee FL), non palina di Roma Mobilità. */
+    val isTrainStation: Boolean get() = isTrainStationId(id)
+
+    /** Sottotitolo della fermata: "Palina 70001" oppure "Stazione ferroviaria". */
+    val kindLabel: String get() = stopKindLabel(id, code)
+}
+
+/**
+ * Le stazioni FL hanno id "S" + codice RFI a 5 cifre (es. S08409 = Roma Termini, lo stesso codice di
+ * ViaggiaTreno; vedi tools/build_trains_db.py); le paline di Roma Mobilità hanno id solo numerici.
+ */
+fun isTrainStationId(stopId: String): Boolean =
+    stopId.length == 6 && stopId[0] == 'S' && (1 until 6).all { stopId[it].isDigit() }
+
+fun stopKindLabel(stopId: String, code: String?): String =
+    if (isTrainStationId(stopId)) "Stazione ferroviaria" else "Palina ${code ?: stopId}"
+
+/** Numero del treno dall'id della corsa FL ("FS12601_2" → "12601"); null per le corse di Roma Mobilità. */
+fun trainNumberOf(tripId: String): String? =
+    tripId.takeIf { it.startsWith("FS") }?.drop(2)?.substringBefore('_')?.takeIf { n -> n.isNotEmpty() && n.all { it.isDigit() } }
 
 data class Trip(
     val id: String,
@@ -73,6 +93,12 @@ data class Arrival(
     val isRealtime: Boolean = true,
     /** service_id GTFS della corsa (solo per gli orari programmati). */
     val serviceId: String? = null,
+    /** Treni FL: numero del treno. */
+    val trainNumber: String? = null,
+    /** Treni FL: binario (effettivo se noto, altrimenti programmato; da ViaggiaTreno). */
+    val platform: String? = null,
+    /** Treni FL: corsa soppressa secondo ViaggiaTreno. */
+    val cancelled: Boolean = false,
 )
 
 /** Gruppo di servizio di un service_id di Roma: la parte prima del trattino ("0#57-4926" → "0#57"). */
