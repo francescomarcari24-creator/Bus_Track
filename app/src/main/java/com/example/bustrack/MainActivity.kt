@@ -12,6 +12,8 @@ import com.example.bustrack.ui.BusTrackApp
 import com.example.bustrack.ui.theme.BusTrackTheme
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
     /** Permesso delle notifiche (nuove versioni, avvisi sui preferiti, navigazione): chiesto all'avvio. */
@@ -21,13 +23,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Se manca, si chiede all'apertura (non dopo una rotazione); dopo due rifiuti Android non mostra
-        // più la richiesta e resta il tasto "Consenti" nelle impostazioni.
-        if (savedInstanceState == null &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
+        // Presentazione delle funzioni (primo avvio) o novità (dopo un aggiornamento), finché non si chiude.
+        val intro = com.example.bustrack.ui.AppIntro.pending(this)
+        // Permesso delle notifiche: se manca, si chiede all'apertura (non dopo una rotazione), oppure
+        // alla chiusura della presentazione o delle novità; dopo due rifiuti Android non mostra più la
+        // richiesta e resta il tasto "Consenti" nelle impostazioni.
+        if (savedInstanceState == null && intro == null) askNotifications()
         // Aperta dal widget: mostra gli arrivi di quella fermata (vedi BusTrackApp).
         if (savedInstanceState == null) intent?.getStringExtra(EXTRA_OPEN_STOP_ID)?.let { PendingStopOpen.stopId.value = it }
         // Aperta da una notifica di avviso: scheda Avvisi.
@@ -53,8 +54,34 @@ class MainActivity : ComponentActivity() {
         com.example.bustrack.update.AppUpdateWorker.schedule(this)
         setContent {
             BusTrackTheme {
-                BusTrackApp()
+                var shown by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(intro) }
+                androidx.compose.foundation.layout.Box {
+                    BusTrackApp()
+                    // Chiusa con dissolvenza; l'ultimo contenuto resta durante l'animazione.
+                    val last = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(intro) }
+                    shown?.let { last.value = it }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = shown != null,
+                        enter = androidx.compose.animation.EnterTransition.None,
+                        exit = androidx.compose.animation.fadeOut() +
+                            androidx.compose.animation.slideOutVertically { it / 8 },
+                    ) {
+                        last.value?.let { show ->
+                            com.example.bustrack.ui.AppIntroScreen(show) {
+                                com.example.bustrack.ui.AppIntro.markSeen(this@MainActivity)
+                                shown = null
+                                askNotifications()
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    private fun askNotifications() {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 

@@ -60,14 +60,27 @@ class SettingsActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             BusTrackTheme {
-                Surface(Modifier.fillMaxSize()) { SettingsScreen(onBack = ::finish) }
+                Surface(Modifier.fillMaxSize()) {
+                    // Presentazione delle funzioni o registro delle versioni, sopra le impostazioni.
+                    var intro by remember { mutableStateOf<com.example.bustrack.ui.AppIntro.Show?>(null) }
+                    SettingsScreen(onBack = ::finish, onShow = { intro = it })
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = intro != null,
+                        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 8 },
+                        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.slideOutVertically { it / 8 },
+                    ) {
+                        val last = remember { mutableStateOf<com.example.bustrack.ui.AppIntro.Show?>(null) }
+                        intro?.let { last.value = it }
+                        last.value?.let { com.example.bustrack.ui.AppIntroScreen(it) { intro = null } }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit) {
+private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.AppIntro.Show) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val settings = remember { AppSettings.get(context) }
     val radius by settings.nearbyRadiusM.collectAsStateWithLifecycle()
@@ -274,7 +287,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
             Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
         }
 
-        AppVersionSection()
+        AppVersionSection(onShow)
 
         Section("Fonti dei dati")
         Text(
@@ -383,7 +396,7 @@ private fun PlacePickerDialog(
 
 /** Versione installata e controllo manuale degli aggiornamenti su GitHub. */
 @Composable
-private fun AppVersionSection() {
+private fun AppVersionSection(onShow: (com.example.bustrack.ui.AppIntro.Show) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val installed = remember { com.example.bustrack.update.UpdateChecker.installedVersion(context) }
@@ -418,6 +431,10 @@ private fun AppVersionSection() {
         }
     }
     message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        TextButton(onClick = { onShow(com.example.bustrack.ui.AppIntro.Show.Changelog) }) { Text("Novità delle versioni") }
+        TextButton(onClick = { onShow(com.example.bustrack.ui.AppIntro.Show.Tour(fromSettings = true)) }) { Text("Funzioni dell'app") }
+    }
 }
 
 @Composable
