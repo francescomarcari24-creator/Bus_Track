@@ -500,7 +500,8 @@ private fun RouteOptionsPanel(
 
 /**
  * Orario del viaggio (dal tasto a sinistra delle preferenze): adesso, in partenza a un'ora o in
- * arrivo entro un'ora, con il giorno (oggi, domani o un altro dal calendario) e l'ora. Le scelte
+ * arrivo entro un'ora, con il giorno (oggi, domani o un altro dal calendario) e l'ora (selettore a
+ * quadrante). Le scelte
  * valgono toccando "Cerca"; chiudendo in altro modo restano quelle di prima.
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -530,11 +531,22 @@ private fun RouteTimePanel(
         timeState.minute = start.minute
     }
     HeaderPanel(open = open, fromRight = 1, onClose = onClose) {
-        Text(
-            "Quando vuoi viaggiare?",
-            style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-        )
+        // Titolo con "Annulla" e "Cerca" sulla stessa riga: sotto il quadrante dell'ora non c'è spazio.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        ) {
+            Text("Quando vuoi viaggiare?", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = onClose) { Text("Annulla") }
+            Spacer(Modifier.width(4.dp))
+            androidx.compose.material3.Button(onClick = {
+                val choice = if (mode == TimeChoice.Mode.NOW) TimeChoice() else TimeChoice(
+                    mode,
+                    date.atTime(timeState.hour, timeState.minute).atZone(zone).toEpochSecond(),
+                )
+                onApply(choice)
+            }) { Text("Cerca") }
+        }
         val modes = TimeChoice.Mode.entries
         PillSwitch(
             labels = listOf("Adesso", "Parti alle", "Arriva entro"),
@@ -565,24 +577,11 @@ private fun RouteTimePanel(
                 )
             }
             Spacer(Modifier.height(16.dp))
-            androidx.compose.material3.TimeInput(
+            // Selettore a quadrante (si tocca o si trascina la lancetta), senza tastiera.
+            androidx.compose.material3.TimePicker(
                 state = timeState,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
-        }
-        Row(
-            horizontalArrangement = Arrangement.End,
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
-        ) {
-            TextButton(onClick = onClose) { Text("Annulla") }
-            Spacer(Modifier.width(8.dp))
-            androidx.compose.material3.Button(onClick = {
-                val choice = if (mode == TimeChoice.Mode.NOW) TimeChoice() else TimeChoice(
-                    mode,
-                    date.atTime(timeState.hour, timeState.minute).atZone(zone).toEpochSecond(),
-                )
-                onApply(choice)
-            }) { Text("Cerca") }
         }
     }
     if (pickDate) {
