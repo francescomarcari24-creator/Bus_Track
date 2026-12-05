@@ -249,6 +249,8 @@ fun BusTrackApp(vm: TransitViewModel = viewModel()) {
     val pickOnMap = remember(vm) {
         {
             scrollMemory.resetMap()
+            // Per scegliere la meta servono le fermate, non i bus: la mappa si apre sul livello Fermate.
+            scrollMemory.mapShowStops = true
             scrollMemory.mapPickHint = true
             openTab(Tabs.MAP)
         }
