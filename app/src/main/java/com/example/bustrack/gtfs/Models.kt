@@ -161,6 +161,8 @@ data class ServiceAlert(
     val stopIds: List<String>,
     /** Periodi attivi (epoch secondi); null = aperto. */
     val activePeriods: List<Pair<Long?, Long?>>,
+    /** Pagina o PDF con i dettagli (avvisi Trenitalia). */
+    val url: String? = null,
 ) {
     /** true se l'avviso cita almeno una di queste linee (per numero) o fermate (per id). */
     fun concerns(routeLabels: Collection<String>, stopIds: Collection<String>): Boolean =

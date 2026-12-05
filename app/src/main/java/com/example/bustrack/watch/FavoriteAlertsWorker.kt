@@ -25,7 +25,7 @@ import com.example.bustrack.gtfs.TransitRepository
 import java.util.concurrent.TimeUnit
 
 /**
- * Ogni 15 minuti (il minimo di Android) controlla gli avvisi di Roma Mobilità e notifica quelli
+ * Ogni 15 minuti (il minimo di Android) controlla gli avvisi di Roma Mobilità e Trenitalia e notifica quelli
  * **nuovi** che riguardano linee o fermate preferite. Gli id già visti restano salvati; al primo
  * controllo si registrano gli avvisi in corso senza notificarli (si vedono nella scheda Avvisi).
  */
@@ -39,8 +39,8 @@ class FavoriteAlertsWorker(context: Context, params: WorkerParameters) : Corouti
             .mapNotNullTo(HashSet()) { runCatching { repo.route(it.routeId)?.label }.getOrNull() }
         val stops = favorites.filterIsInstance<Favorite.StopFav>().mapTo(HashSet()) { it.stopId }
         val now = System.currentTimeMillis() / 1000
-        val alerts = runCatching { repo.serviceAlerts().items }.getOrElse { return Result.retry() }
-            .filter { it.isActiveAt(now) && it.concerns(labels, stops) }
+        val all = runCatching { repo.serviceAlerts().items }.getOrElse { return Result.retry() }
+        val alerts = all.filter { it.isActiveAt(now) && it.concerns(labels, stops) }
 
         val prefs = applicationContext.getSharedPreferences("favorite_alerts", Context.MODE_PRIVATE)
         val firstRun = !prefs.contains(KEY_SEEN)
@@ -48,7 +48,10 @@ class FavoriteAlertsWorker(context: Context, params: WorkerParameters) : Corouti
         val fresh = alerts.filter { it.id !in seen }
         if (!firstRun && fresh.isNotEmpty()) notify(fresh, labels)
         // Si tengono solo gli id ancora attivi: un avviso che sparisce e torna viene notificato di nuovo.
-        prefs.edit().putStringSet(KEY_SEEN, alerts.mapTo(HashSet()) { it.id }).apply()
+        // Se l'infomobilità Trenitalia non ha risposto (nessun suo avviso) i suoi id già visti restano,
+        // altrimenti al ritorno verrebbero notificati di nuovo.
+        val keep = if (all.none { it.id.startsWith(TRENITALIA) }) seen.filter { it.startsWith(TRENITALIA) } else emptyList()
+        prefs.edit().putStringSet(KEY_SEEN, alerts.mapTo(HashSet()) { it.id } + keep).apply()
         Log.i(TAG, "Avvisi sui preferiti: ${alerts.size} attivi, ${if (firstRun) 0 else fresh.size} nuovi")
         return Result.success()
     }
@@ -58,7 +61,7 @@ class FavoriteAlertsWorker(context: Context, params: WorkerParameters) : Corouti
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Avvisi sulle tue linee", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Nuovi avvisi di Roma Mobilità che riguardano linee e fermate preferite"
+                description = "Nuovi avvisi di Roma Mobilità e Trenitalia che riguardano linee e fermate preferite"
             }
         )
         val open = PendingIntent.getActivity(
@@ -70,7 +73,7 @@ class FavoriteAlertsWorker(context: Context, params: WorkerParameters) : Corouti
         )
         fresh.take(MAX_NOTIFICATIONS).forEach { alert ->
             val lines = alert.routeLabels.filter { it in favLabels }
-            val title = if (lines.isNotEmpty()) "Avviso per " + lines.joinToString(", ") { "il $it" } else "Avviso per una fermata preferita"
+            val title = if (lines.isNotEmpty()) "Avviso per " + lines.joinToString(", ") { (if (it.startsWith("FL")) "la " else "il ") + it } else "Avviso per una fermata preferita"
             val n = Notification.Builder(applicationContext, CHANNEL)
                 .setSmallIcon(R.drawable.ic_bus_notification)
                 .setContentTitle(title)
@@ -89,6 +92,8 @@ class FavoriteAlertsWorker(context: Context, params: WorkerParameters) : Corouti
         private const val CHANNEL = "favorite_alerts"
         private const val GROUP = "favorite_alerts"
         private const val KEY_SEEN = "seen_ids"
+        /** Prefisso degli id degli avvisi Trenitalia (vedi TrenitaliaAlerts). */
+        private const val TRENITALIA = "trenitalia-"
         private const val NAME = "favorite-alerts"
         private const val NOTIFICATION_BASE = 2_000_000
         private const val MAX_NOTIFICATIONS = 5

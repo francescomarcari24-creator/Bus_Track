@@ -254,7 +254,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
         Text(
             "Orari, fermate, posizioni dei mezzi e avvisi: Roma Mobilità (dati aperti GTFS e GTFS-Realtime).\n" +
                 "Treni FL: orario ufficiale Trenitalia in NeTEx dal Punto di Accesso Nazionale (NAP); " +
-                "ritardi e binari da ViaggiaTreno.\n" +
+                "ritardi e binari da ViaggiaTreno; avvisi dall'infomobilità Trenitalia.\n" +
                 "Mappa: © OpenStreetMap contributors, stile e servizio OpenFreeMap, visualizzazione MapLibre.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

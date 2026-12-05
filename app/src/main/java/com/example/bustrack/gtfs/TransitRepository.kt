@@ -3,6 +3,8 @@ package com.example.bustrack.gtfs
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
@@ -180,9 +182,27 @@ class TransitRepository(private val context: Context) {
         return withContext(Dispatchers.IO) { fetch(RomeFeeds.VEHICLE_POSITIONS) { p.parseVehiclePositions(it) } }
     }
 
-    suspend fun serviceAlerts(): RealtimeSnapshot<ServiceAlert> {
+    /**
+     * Avvisi di Roma Mobilità più quelli Trenitalia sulle linee FL (infomobilità di ViaggiaTreno),
+     * scaricati in parallelo. Se ViaggiaTreno non risponde restano quelli di Roma Mobilità; il
+     * timestamp è sempre quello del feed di Roma Mobilità (serve a sapere quando riscaricarlo).
+     */
+    suspend fun serviceAlerts(): RealtimeSnapshot<ServiceAlert> = coroutineScope {
         val p = parser()
-        return withContext(Dispatchers.IO) { fetch(RomeFeeds.SERVICE_ALERTS) { p.parseServiceAlerts(it) } }
+        val trains = async(Dispatchers.IO) { trenitaliaAlerts() }
+        val rome = withContext(Dispatchers.IO) { fetch(RomeFeeds.SERVICE_ALERTS) { p.parseServiceAlerts(it) } }
+        rome.copy(items = rome.items + trains.await())
+    }
+
+    private fun trenitaliaAlerts(): List<ServiceAlert> {
+        fun page(regional: Boolean) = runCatching { ViaggiaTreno.infomobility(regional) }
+            .onFailure { Log.w(TAG, "Infomobilità Trenitalia non disponibile: ${it.message}") }
+            .getOrNull()
+        val regional = page(regional = true)
+        val general = page(regional = false)
+        return runCatching { TrenitaliaAlerts.parse(regional, general) }
+            .onFailure { Log.w(TAG, "Avvisi Trenitalia illeggibili: ${it.message}") }
+            .getOrDefault(emptyList())
     }
 
     private fun <T> fetch(url: String, parse: (InputStream) -> T): T {

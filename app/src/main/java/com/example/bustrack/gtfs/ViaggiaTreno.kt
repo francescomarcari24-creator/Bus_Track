@@ -75,14 +75,21 @@ object ViaggiaTreno {
     private fun JSONObject.textOrNull(key: String): String? =
         if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
 
-    private fun get(url: String): String {
+    /**
+     * Pagina dell'infomobilità di Trenitalia (frammento HTML): [regional] = true per gli "INFOLAVORI"
+     * di ogni regione, false per le notizie di circolazione e le informazioni sul trasporto regionale.
+     */
+    fun infomobility(regional: Boolean): String = get(BASE + "infomobilitaRSS/" + regional, accept = "text/html, */*")
+
+    private fun get(url: String, accept: String = "application/json"): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
             conn.connectTimeout = 10_000
             conn.readTimeout = 15_000
             // Con lo user agent di base delle librerie HTTP il servizio risponde 403.
             conn.setRequestProperty("User-Agent", "BusTrack")
-            conn.setRequestProperty("Accept", "application/json")
+            // L'infomobilità (HTML) risponde 406 se si chiede solo JSON.
+            conn.setRequestProperty("Accept", accept)
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_OK) throw IOException("HTTP $code da ViaggiaTreno")
             val started = System.nanoTime()

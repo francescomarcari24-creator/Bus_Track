@@ -1352,6 +1352,14 @@ internal fun AlertCard(a: ServiceAlert) {
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+            // Avvisi Trenitalia: il dettaglio (di solito un PDF) si apre nel browser.
+            if (expanded && a.url != null) {
+                val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                TextButton(
+                    onClick = { runCatching { uriHandler.openUri(a.url) } },
+                    contentPadding = PaddingValues(0.dp),
+                ) { Text("Dettagli su trenitalia.com") }
+            }
         }
     }
 }
