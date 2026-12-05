@@ -1,6 +1,9 @@
 package com.example.bustrack
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,8 +14,20 @@ import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
 
 class MainActivity : ComponentActivity() {
+    /** Permesso delle notifiche (nuove versioni, avvisi sui preferiti, navigazione): chiesto all'avvio. */
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        android.util.Log.i("BusTrack", "Permesso notifiche: ${if (granted) "concesso" else "negato"}")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Se manca, si chiede all'apertura (non dopo una rotazione); dopo due rifiuti Android non mostra
+        // più la richiesta e resta il tasto "Consenti" nelle impostazioni.
+        if (savedInstanceState == null &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         // Aperta dal widget: mostra gli arrivi di quella fermata (vedi BusTrackApp).
         if (savedInstanceState == null) intent?.getStringExtra(EXTRA_OPEN_STOP_ID)?.let { PendingStopOpen.stopId.value = it }
         // Aperta da una notifica di avviso: scheda Avvisi.
