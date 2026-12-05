@@ -15,9 +15,11 @@ import java.time.ZoneId
  * `adb shell am broadcast -a com.example.bustrack.DEBUG_PLAN -p com.example.bustrack
  *   --ef fromLat 41.9010 --ef fromLon 12.5010 --ef toLat 41.9022 --ef toLon 12.4573`
  * Facoltativo `--el at <epoch secondi>`: partenza a quell'ora invece che adesso; con `--ez arriveBy true`
- * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL. Per provare i dati live dei treni:
+ * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL.
+ * `--ez noCotral true` esclude i bus Cotral. Per provare i dati live dei treni:
  * `--es trainDelays 12345:20,12347:5` (numero del treno: minuti di ritardo), `--es cancelledTrains 12349`.
- * `--ez cotralUpdate true`: solo aggiornamento forzato degli orari delle ferrovie Cotral.
+ * `--ez cotralUpdate true`: solo aggiornamento forzato degli orari delle ferrovie Cotral; `--ez cotralBusUpdate true`
+ * lo stesso per i bus Cotral.
  */
 class DebugPlanReceiver : BroadcastReceiver() {
     private fun trainLive(intent: Intent): com.example.bustrack.routing.LiveInfo? {
@@ -38,6 +40,23 @@ class DebugPlanReceiver : BroadcastReceiver() {
                     Log.i("BusTrack", "PLAN aggiornamento Cotral: $r; in uso ${GtfsStaticDb.currentCotralInfo(context)}")
                     return@Thread
                 }
+                if (intent.getBooleanExtra("cotralBusUpdate", false)) {
+                    // `--ez cotralBusUpdate true`: scarica e ricostruisce subito gli orari dei bus Cotral.
+                    val r = com.example.bustrack.gtfs.update.CotralBusUpdater(context).run(force = true)
+                    Log.i("BusTrack", "PLAN aggiornamento bus Cotral: $r; in uso ${GtfsStaticDb.currentCotralBusInfo(context)?.copy(meta = emptyMap())}")
+                    return@Thread
+                }
+                intent.getStringExtra("arrivals")?.let { stopId ->
+                    // `--es arrivals CBf3583`: passaggi alla fermata come li mostra l'app (con il tempo reale).
+                    val r = kotlinx.coroutines.runBlocking { com.example.bustrack.gtfs.TransitRepository(context).arrivalsAt(stopId) }
+                    val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.of("Europe/Rome"))
+                    Log.i("BusTrack", "PLAN arrivi $stopId: tempo reale ${r.realtimeAvailable}, ${r.arrivals.size} passaggi")
+                    r.arrivals.take(15).forEach { a ->
+                        Log.i("BusTrack", "PLAN   ${fmt.format(java.time.Instant.ofEpochSecond(a.time))} ${a.routeLabel} → ${a.headsign} " +
+                            "live=${a.isRealtime} ritardo=${a.delaySeconds} bus=${a.vehicleId}")
+                    }
+                    return@Thread
+                }
                 val t0 = System.nanoTime()
                 val gtfs = GtfsStaticDb.shared(context)
                 val at = intent.getLongExtra("at", System.currentTimeMillis() / 1000)
@@ -51,7 +70,7 @@ class DebugPlanReceiver : BroadcastReceiver() {
                     intent.getFloatExtra("fromLat", 0f).toDouble(), intent.getFloatExtra("fromLon", 0f).toDouble(),
                     intent.getFloatExtra("toLat", 0f).toDouble(), intent.getFloatExtra("toLon", 0f).toDouble(),
                     at,
-                    com.example.bustrack.routing.PlanOptions(noTrains = intent.getBooleanExtra("noTrains", false)),
+                    com.example.bustrack.routing.PlanOptions(noTrains = intent.getBooleanExtra("noTrains", false), noCotral = intent.getBooleanExtra("noCotral", false)),
                     trainLive(intent),
                     intent.getBooleanExtra("arriveBy", false),
                 )

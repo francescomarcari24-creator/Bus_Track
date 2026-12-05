@@ -501,6 +501,9 @@ private fun RouteOptionsPanel(
         OptionRow("Evita i treni regionali", "Esclude i treni FL1–FL8, la Roma-Lido e la Roma-Viterbo", options.noTrains) {
             onChange(options.copy(noTrains = it))
         }
+        OptionRow("Evita i bus Cotral", "Esclude i bus extraurbani da e per Roma", options.noCotral) {
+            onChange(options.copy(noCotral = it))
+        }
         OptionRow("Evita le scale", "Tratti a piedi senza scalinate, quando possibile", options.avoidStairs) {
             onChange(options.copy(avoidStairs = it))
         }
@@ -1005,13 +1008,19 @@ private fun NavigationSteps(
         val before = j.legs.getOrNull(i - 1)?.arrival ?: return null
         return (dep - before).takeIf { it >= 60 }
     }
+    // Tratto a piedi iniziale o finale nullo (si parte o si arriva proprio alla palina, es. una
+    // fermata Cotral scelta come meta): non si mostra. Resta nel viaggio, la navigazione lo usa.
+    fun hidden(i: Int): Boolean {
+        val leg = j.legs[i] as? LegView.Walk ?: return false
+        return j.rides > 0 && leg.meters < 15 && (i == 0 || i == j.legs.lastIndex)
+    }
     // Indice della prima riga di ogni tratto, per scorrere fino a quello in corso.
     val legStart = IntArray(j.legs.size).also { starts ->
         var idx = 1 // riga di intestazione
         j.legs.forEachIndexed { i, leg ->
             starts[i] = idx
             idx += when (leg) {
-                is LegView.Walk -> 1 + leg.instructions.size
+                is LegView.Walk -> if (hidden(i)) 0 else 1 + leg.instructions.size
                 is LegView.Ride -> 1 + (if (waitBefore(i) != null) 1 else 0)
             }
         }
@@ -1046,7 +1055,7 @@ private fun NavigationSteps(
         j.legs.forEachIndexed { i, leg ->
             val isCurrent = current == i
             when (leg) {
-                is LegView.Walk -> {
+                is LegView.Walk -> if (!hidden(i)) {
                     item(key = "walk$i") {
                         StepHeader(
                             icon = WalkIcon,

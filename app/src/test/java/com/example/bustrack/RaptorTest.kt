@@ -50,6 +50,29 @@ class RaptorTest {
     }
 
     @Test
+    fun departLaterKeepsArrivalWithoutLongWaits() {
+        // Metro 0 -> 1 ogni 5 minuti (10 min di viaggio), poi un bus da 2 alle 10:00 dopo 2 minuti a piedi 1 -> 2.
+        val metro = (0 until 30).map { 8 * 3600 + it * 300 }
+        val tt = timetable(
+            4,
+            listOf(
+                R(listOf(0, 1), listOf(0, 600), metro),
+                R(listOf(2, 3), listOf(0, 1800), listOf(10 * 3600)),
+            ),
+            foot = mapOf(1 to listOf(2 to 120)),
+        )
+        val j = Raptor(tt).route(sources = mapOf(0 to 8 * 3600), targets = mapOf(3 to 0)).last()
+        assertEquals(8 * 3600, (j.legs.first() as RaptorLeg.Ride).departure) // RAPTOR: la prima metro
+        val later = tt.departLater(j)
+        val first = later.legs.first() as RaptorLeg.Ride
+        // Ultima metro che arriva entro 10:00 - 2 min a piedi = 9:58: quella delle 9:45 (arrivo 9:55).
+        assertEquals(9 * 3600 + 45 * 60, first.departure)
+        assertEquals(9 * 3600 + 55 * 60, first.arrival)
+        assertEquals(j.arrival, later.arrival)
+        assertEquals(j.legs.last(), later.legs.last())
+    }
+
+    @Test
     fun transferAndParetoByNumberOfRides() {
         // A: 0 -> 1 -> 3 lenta (arrivo 9:00). B: 0 -> 1 veloce, poi C: 2 -> 3 dopo un cambio a piedi 1 -> 2.
         val tt = timetable(

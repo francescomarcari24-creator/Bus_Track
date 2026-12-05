@@ -44,6 +44,8 @@ data class PlanOptions(
     val avoidStairs: Boolean = false,
     /** Esclude i treni regionali FL e le ferrovie Cotral (route_type 2). */
     val noTrains: Boolean = false,
+    /** Esclude i bus extraurbani Cotral (vedi [ROUTE_TYPE_COTRAL_BUS]). */
+    val noCotral: Boolean = false,
 )
 
 /**
@@ -90,6 +92,11 @@ class RoutePlanner(
         const val WALK_ONLY_MAX_M = 2_500.0
         /** Distanza massima di un punto (partenza/arrivo/fermata) dalla rete pedonale. */
         const val SNAP_MAX_M = 400.0
+        /**
+         * Fuori dalla rete pedonale (fuori Roma e dintorni: mete dei bus Cotral) si cammina "in linea
+         * d'aria": distanza diretta per questo fattore, che tiene conto delle curve delle strade.
+         */
+        const val STRAIGHT_LINE_DETOUR = 1.3
     }
 
     private val raptor = Raptor(day.timetable)
@@ -121,16 +128,18 @@ class RoutePlanner(
         val accessMax = if (options.lessWalking) 600.0 else ACCESS_MAX_M
         val walkOnlyMax = if (options.lessWalking) 1_000.0 else WALK_ONLY_MAX_M
         val maxFootSec = if (options.lessWalking) (250 / WALK_SPEED_MPS).toInt() else Int.MAX_VALUE
-        val allowed = if (options.noMetro || options.noTram || options.noTrains) {
+        val allowed = if (options.noMetro || options.noTram || options.noTrains || options.noCotral) {
             BooleanArray(day.routeType.size) { r ->
                 val t = day.routeType[r]
-                !(options.noMetro && t == 1) && !(options.noTram && t == 0) && !(options.noTrains && t == 2)
+                !(options.noMetro && t == 1) && !(options.noTram && t == 0) && !(options.noTrains && t == 2) &&
+                    !(options.noCotral && t == ROUTE_TYPE_COTRAL_BUS)
             }
         } else null
-        val fromNode = graph.nearestNode(fromLat, fromLon, SNAP_MAX_M) ?: return Result.OffNetwork
-        val toNode = graph.nearestNode(toLat, toLon, SNAP_MAX_M) ?: return Result.OffNetwork
-        val fromGap = distanceMeters(fromLat, fromLon, graph.nodeLat[fromNode], graph.nodeLon[fromNode])
-        val toGap = distanceMeters(toLat, toLon, graph.nodeLat[toNode], graph.nodeLon[toNode])
+        // Punti fuori dalla rete pedonale: si arriva alle fermate in linea d'aria (vedi STRAIGHT_LINE_DETOUR).
+        val fromNode = graph.nearestNode(fromLat, fromLon, SNAP_MAX_M)
+        val toNode = graph.nearestNode(toLat, toLon, SNAP_MAX_M)
+        val fromGap = fromNode?.let { distanceMeters(fromLat, fromLon, graph.nodeLat[it], graph.nodeLon[it]) } ?: 0.0
+        val toGap = toNode?.let { distanceMeters(toLat, toLon, graph.nodeLat[it], graph.nodeLon[it]) } ?: 0.0
         val now = (timeEpoch - dayStartEpoch).toInt()
         // Evita le scale: cambi a piedi con le durate della via senza scale (pre-calcolate nel grafo).
         val base = if (options.avoidStairs) day.timetable.withFootSec(day.footSecFlat) else day.timetable
@@ -139,51 +148,80 @@ class RoutePlanner(
 
         // Evita le scale: ogni metro di scale vale come 15 metri di strada.
         val stairs = if (options.avoidStairs) 15.0 else 1.0
-        val fromTree = graph.shortestFrom(fromNode, maxOf(accessMax, walkOnlyMax), stairs)
-        val toTree = graph.shortestFrom(toNode, accessMax, stairs)
+        val fromTree = fromNode?.let { graph.shortestFrom(it, maxOf(accessMax, walkOnlyMax), stairs) }
+        val toTree = toNode?.let { graph.shortestFrom(it, accessMax, stairs) }
 
-        // Fermate raggiungibili a piedi dalla partenza, e da cui si raggiunge a piedi la meta (secondi a piedi).
+        // Fermate raggiungibili a piedi dalla partenza, e da cui si raggiunge a piedi la meta (secondi a
+        // piedi): lungo le strade, o in linea d'aria per i punti e le fermate fuori dalla rete pedonale.
         val access = HashMap<Int, Int>()
         val egress = HashMap<Int, Int>()
+        val accessLine = HashMap<Int, Double>()
+        val egressLine = HashMap<Int, Double>()
+        // Riquadro (gradi) che contiene di sicuro le fermate raggiungibili in linea d'aria.
+        val boxLat = accessMax / 111_000.0
+        val boxLon = accessMax / 80_000.0
         for (s in stopNode.indices) {
-            if (stopNode[s] < 0 && s !in extraNodes) continue
-            fromTree.nearest(s)?.let { (_, d) ->
-                val m = d + fromGap
-                if (m <= accessMax) access[s] = (m / WALK_SPEED_MPS).toInt()
+            val onGraph = stopNode[s] >= 0 || s in extraNodes
+            if (fromTree != null && onGraph) {
+                fromTree.nearest(s)?.let { (_, d) ->
+                    val m = d + fromGap
+                    if (m <= accessMax) access[s] = (m / WALK_SPEED_MPS).toInt()
+                }
+            } else if (kotlin.math.abs(stopLat[s] - fromLat) <= boxLat && kotlin.math.abs(stopLon[s] - fromLon) <= boxLon) {
+                val m = distanceMeters(fromLat, fromLon, stopLat[s], stopLon[s]) * STRAIGHT_LINE_DETOUR
+                if (m <= accessMax) { access[s] = (m / WALK_SPEED_MPS).toInt(); accessLine[s] = m }
             }
-            toTree.nearest(s)?.let { (_, d) ->
-                val m = d + toGap
-                if (m <= accessMax) egress[s] = (m / WALK_SPEED_MPS).toInt()
+            if (toTree != null && onGraph) {
+                toTree.nearest(s)?.let { (_, d) ->
+                    val m = d + toGap
+                    if (m <= accessMax) egress[s] = (m / WALK_SPEED_MPS).toInt()
+                }
+            } else if (kotlin.math.abs(stopLat[s] - toLat) <= boxLat && kotlin.math.abs(stopLon[s] - toLon) <= boxLon) {
+                val m = distanceMeters(toLat, toLon, stopLat[s], stopLon[s]) * STRAIGHT_LINE_DETOUR
+                if (m <= accessMax) { egress[s] = (m / WALK_SPEED_MPS).toInt(); egressLine[s] = m }
             }
         }
+        // Fuori dalla rete e senza fermate vicine: zona non coperta.
+        if ((fromNode == null && access.isEmpty()) || (toNode == null && egress.isEmpty())) return Result.OffNetwork
 
         val journeys = ArrayList<PlannedJourney>()
         // Tutto a piedi, se la meta è abbastanza vicina.
-        fromTree.distanceTo(toNode)?.let { d ->
-            val m = d + fromGap + toGap
+        if (fromTree != null && toNode != null) {
+            fromTree.distanceTo(toNode)?.let { d ->
+                val m = d + fromGap + toGap
+                if (m <= walkOnlyMax) {
+                    val sec = (m / WALK_SPEED_MPS).toLong()
+                    val leave = if (arriveBy) timeEpoch - sec else timeEpoch
+                    journeys += PlannedJourney(
+                        listOf(JourneyLeg.Walk(leave, leave + sec, m.toInt(), fromTree.pathTo(toNode).orEmpty(), null, null)),
+                        rides = 0,
+                    )
+                }
+            }
+        } else {
+            val m = distanceMeters(fromLat, fromLon, toLat, toLon) * STRAIGHT_LINE_DETOUR
             if (m <= walkOnlyMax) {
                 val sec = (m / WALK_SPEED_MPS).toLong()
                 val leave = if (arriveBy) timeEpoch - sec else timeEpoch
-                journeys += PlannedJourney(
-                    listOf(JourneyLeg.Walk(leave, leave + sec, m.toInt(), fromTree.pathTo(toNode).orEmpty(), null, null)),
-                    rides = 0,
-                )
+                journeys += PlannedJourney(listOf(JourneyLeg.Walk(leave, leave + sec, m.toInt(), emptyList(), null, null)), rides = 0)
             }
         }
+        val walks = EndWalks(fromTree, toTree, fromGap, toGap, accessLine, egressLine)
 
         if (access.isNotEmpty() && egress.isNotEmpty()) {
             val maxRides = if (options.lessTransfers) 3 else 5
             if (!arriveBy) {
                 val sources = access.mapValues { (_, w) -> now + w }
                 for (j in raptor.route(sources, egress, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
-                    journeys += toJourney(tt, j, fromTree, toTree, fromGap, toGap, timeEpoch, stairs) ?: continue
+                    // Si parte il più tardi possibile per lo stesso arrivo (niente attese inutili ai cambi).
+                    journeys += toJourney(tt, tt.departLater(j), walks, timeEpoch, stairs) ?: continue
                 }
             } else {
                 // A ritroso: si "parte" dalla meta all'ora d'arrivo (tempo rovesciato) e si cerca la partenza.
                 val rev = tt.reversed()
                 val sources = egress.mapValues { (_, w) -> w - now }
                 for (j in Raptor(rev.table).route(sources, access, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
-                    journeys += toJourney(tt, rev.toForward(tt, j), fromTree, toTree, fromGap, toGap, Long.MIN_VALUE, stairs) ?: continue
+                    journeys += toJourney(tt, rev.toForward(tt, j), walks, Long.MIN_VALUE, stairs) ?: continue
                 }
             }
         }
@@ -273,13 +311,23 @@ class RoutePlanner(
         return nodesOf(s).mapNotNull { (n, g) -> distanceTo(n)?.let { n to it + g } }.minByOrNull { it.second }
     }
 
+    /**
+     * Tratti a piedi iniziale e finale: alberi dei percorsi dalla partenza e dalla meta (null fuori
+     * dalla rete pedonale), distanze dalla rete e fermate raggiunte in linea d'aria (metri).
+     */
+    private class EndWalks(
+        val fromTree: WalkTree?,
+        val toTree: WalkTree?,
+        val fromGap: Double,
+        val toGap: Double,
+        val accessLine: Map<Int, Double>,
+        val egressLine: Map<Int, Double>,
+    )
+
     private fun toJourney(
         tt: Timetable,
         j: RaptorJourney,
-        fromTree: WalkTree,
-        toTree: WalkTree,
-        fromGap: Double,
-        toGap: Double,
+        walks: EndWalks,
         departEpoch: Long,
         /** Peso delle scale (per i cambi a piedi tra fermate). */
         stairs: Double,
@@ -288,9 +336,17 @@ class RoutePlanner(
         val firstRide = j.legs.firstOrNull { it is RaptorLeg.Ride } as RaptorLeg.Ride? ?: return null
 
         // A piedi dalla partenza alla prima palina: si parte giusto in tempo per la prima corsa.
-        val (accessNode, accessD) = fromTree.nearest(j.firstStop) ?: (stopNode[j.firstStop] to stopNodeGap[j.firstStop])
-        val accessPath = fromTree.pathTo(accessNode).orEmpty()
-        val accessM = accessD + fromGap
+        val lineA = walks.accessLine[j.firstStop]
+        val accessPath: List<WalkStep>
+        val accessM: Double
+        if (lineA != null || walks.fromTree == null) {
+            accessPath = emptyList()
+            accessM = lineA ?: 0.0
+        } else {
+            val (accessNode, accessD) = walks.fromTree.nearest(j.firstStop) ?: (stopNode[j.firstStop] to stopNodeGap[j.firstStop])
+            accessPath = walks.fromTree.pathTo(accessNode).orEmpty()
+            accessM = accessD + walks.fromGap
+        }
         val accessSec = (accessM / WALK_SPEED_MPS).toLong()
         val firstDep = dayStartEpoch + firstRide.departure
         val leave = maxOf(departEpoch, firstDep - accessSec)
@@ -332,9 +388,17 @@ class RoutePlanner(
         }
 
         // Dall'ultima palina alla meta (l'albero parte dalla meta: il percorso va rovesciato).
-        val (egressNode, egressD) = toTree.nearest(j.lastStop) ?: (stopNode[j.lastStop] to stopNodeGap[j.lastStop])
-        val egressPath = toTree.pathTo(egressNode).orEmpty().reversed().map { WalkStep(it.edge, it.toNode, it.fromNode) }
-        val egressM = egressD + toGap
+        val lineE = walks.egressLine[j.lastStop]
+        val egressPath: List<WalkStep>
+        val egressM: Double
+        if (lineE != null || walks.toTree == null) {
+            egressPath = emptyList()
+            egressM = lineE ?: 0.0
+        } else {
+            val (egressNode, egressD) = walks.toTree.nearest(j.lastStop) ?: (stopNode[j.lastStop] to stopNodeGap[j.lastStop])
+            egressPath = walks.toTree.pathTo(egressNode).orEmpty().reversed().map { WalkStep(it.edge, it.toNode, it.fromNode) }
+            egressM = egressD + walks.toGap
+        }
         val start = legs.last().arrival
         legs += JourneyLeg.Walk(start, start + (egressM / WALK_SPEED_MPS).toLong(), egressM.toInt(), egressPath, day.stopIds[j.lastStop], null)
         return PlannedJourney(legs, j.rides)

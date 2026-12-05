@@ -437,7 +437,7 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
         val route = line.route
         val pattern = line.pattern
         lineJob?.cancel()
-        if (route.type == 2) {
+        if (route.type == 2 || com.example.bustrack.gtfs.isCotralBusRouteId(route.id)) {
             // Treni FL: nessuna posizione live da scaricare (il feed dei mezzi è solo di Roma Mobilità).
             lineJob = viewModelScope.launch {
                 before()

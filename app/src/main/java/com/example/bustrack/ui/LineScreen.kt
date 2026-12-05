@@ -124,7 +124,10 @@ fun LineScreen(line: LineState, vm: TransitViewModel) {
         }
         // Treni FL: nessuna posizione live (solo ritardi e binari nel tabellone di ogni stazione).
         val isTrain = line.route.type == 2
-        val status = if (isTrain) {
+        val isCotralBus = com.example.bustrack.gtfs.isCotralBusRouteId(line.route.id)
+        val status = if (isCotralBus) {
+            "Linea ${line.route.label} · Cotral · ${line.route.longName.orEmpty()}\nSolo orari programmati, senza posizioni dei mezzi"
+        } else if (isTrain) {
             if (com.example.bustrack.gtfs.isFlRouteId(line.route.id)) {
                 "Linea ${line.route.label} · Trenitalia · ${line.route.longName.orEmpty()}\nTocca una stazione per le partenze con ritardi e binari"
             } else {

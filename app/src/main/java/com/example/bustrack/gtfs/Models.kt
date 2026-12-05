@@ -35,6 +35,12 @@ fun isFlStationId(stopId: String): Boolean =
 /** Stazioni delle ferrovie Cotral: id "RL_…" (Roma-Lido) e "RN_…" (Roma-Viterbo); vedi tools/build_cotral_db.py. */
 fun isCotralStationId(stopId: String): Boolean = stopId.startsWith("RL_") || stopId.startsWith("RN_")
 
+/** Fermate dei bus Cotral: "CB" + id di Cotral, che resta in `code` (vedi tools/build_cotral_bus_db.py). */
+fun isCotralBusStopId(stopId: String): Boolean = stopId.startsWith("CB")
+
+/** Linee dei bus Cotral: "CB" + codice della linea ("CBPI5" = PI5 Roma Ponte Mammolo - Tivoli). */
+fun isCotralBusRouteId(routeId: String): Boolean = routeId.startsWith("CB")
+
 /** Stazione ferroviaria: treni FL o ferrovie Cotral (tabellone delle partenze, icona del treno). */
 fun isTrainStationId(stopId: String): Boolean = isFlStationId(stopId) || isCotralStationId(stopId)
 
@@ -42,7 +48,11 @@ fun isTrainStationId(stopId: String): Boolean = isFlStationId(stopId) || isCotra
 const val TRAIN_STATION_LABEL = "Stazione ferroviaria"
 
 fun stopKindLabel(stopId: String, code: String?): String =
-    if (isTrainStationId(stopId)) TRAIN_STATION_LABEL else "Palina ${code ?: stopId}"
+    when {
+        isTrainStationId(stopId) -> TRAIN_STATION_LABEL
+        isCotralBusStopId(stopId) -> "Palina Cotral ${code ?: stopId.removePrefix("CB")}"
+        else -> "Palina ${code ?: stopId}"
+    }
 
 /** Linee dei treni regionali: "FL1"…"FL8" (vedi tools/build_trains_db.py). */
 fun isFlRouteId(routeId: String): Boolean =

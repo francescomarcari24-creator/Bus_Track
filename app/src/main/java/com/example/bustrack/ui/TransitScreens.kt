@@ -233,6 +233,7 @@ fun BusTrackApp(vm: TransitViewModel = viewModel()) {
             scrollMemory.vehiclesFilter = label
             scrollMemory.vehiclesShowMap = true
             scrollMemory.mapShowStops = false
+            scrollMemory.mapShowCotral = false
             scrollMemory.fittedLineKey = null
             openTab(Tabs.MAP)
         }
@@ -474,10 +475,14 @@ private fun StopsPageContent(page: StopsPage, state: StopsState, favorites: Favo
             Text(selected.name, style = MaterialTheme.typography.headlineSmall)
             Text(selected.kindLabel, style = MaterialTheme.typography.bodyMedium)
             if (state.routes.isNotEmpty()) {
+                // Ai capolinea Cotral passano anche 150 linee: 3 righe, tutte con un tocco.
+                var linesOpen by remember(selected.id) { mutableStateOf(false) }
                 Text(
                     "Linee: " + state.routes.joinToString(" · ") { it.label },
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(top = 4.dp),
+                    maxLines = if (linesOpen) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 4.dp).clickable { linesOpen = !linesOpen },
                 )
             }
             // Avvisi che citano questa fermata o le linee che ci passano.
@@ -895,8 +900,11 @@ private fun ArrivalRow(a: Arrival, watched: Boolean, onWatch: () -> Unit, onClic
                     }
                 } ?: " · live"
             }
+            // Bus Cotral: numero del bus, dal sito di Cotral.
+            val bus = a.vehicleId?.takeIf { a.routeId?.let { com.example.bustrack.gtfs.isCotralBusRouteId(it) } == true }
+                ?.let { " · bus $it" }.orEmpty()
             Text(
-                HHMM.format(Instant.ofEpochSecond(a.time)) + status,
+                HHMM.format(Instant.ofEpochSecond(a.time)) + status + bus,
                 color = if (a.isRealtime) LiveTheme.colors.live else Color.Unspecified,
             )
         },
@@ -929,8 +937,9 @@ private fun VehiclesScreen(vm: TransitViewModel) {
     val memory = LocalScrollMemory.current
     var filter by memory::vehiclesFilter
     var showMap by memory::vehiclesShowMap
-    // Livello della mappa: bus (live) oppure fermate (statiche).
+    // Livello della mappa: bus (live), fermate di Roma Mobilità e stazioni, oppure fermate Cotral.
     var showStopsChoice by memory::mapShowStops
+    var showCotralChoice by memory::mapShowCotral
     // Navigazione in corso: la mappa mostra il suo percorso e i mezzi delle linee coinvolte.
     val navState by vm.navigation.state.collectAsStateWithLifecycle()
     val navJourney = navState.active
@@ -946,8 +955,15 @@ private fun VehiclesScreen(vm: TransitViewModel) {
         navJourney?.legs?.filterIsInstance<LegView.Ride>()?.mapTo(HashSet()) { it.routeId }.orEmpty()
     }
     val showStops = showStopsChoice && navJourney == null
-    val mapStops by vm.mapStops.collectAsStateWithLifecycle()
+    val showCotral = showStops && showCotralChoice
+    val layer = if (!showStops) 0 else if (showCotral) 2 else 1
+    val allMapStops by vm.mapStops.collectAsStateWithLifecycle()
     val stopIds by vm.mapStopIds.collectAsStateWithLifecycle()
+    // Fermate del livello: Cotral oppure tutte le altre; con una linea filtrata quelle della linea, di qualunque livello.
+    val mapStops = remember(allMapStops, showCotral, stopIds) {
+        if (stopIds != null) allMapStops
+        else allMapStops.filter { com.example.bustrack.gtfs.isCotralBusStopId(it.id) == showCotral }
+    }
     val openStop = LocalOpenStop.current
     LaunchedEffect(showStops) { if (showStops) vm.ensureMapStops() }
     // Fermate vicine evidenziate nel livello fermate: si cerca la posizione se c'è il permesso.
@@ -1002,10 +1018,10 @@ private fun VehiclesScreen(vm: TransitViewModel) {
         // della barra in basso e di "Preferiti / Vicine" (tocco o trascinamento dell'indicatore).
         // La mappa sotto è una sola: cambia solo il livello mostrato, niente scorrimento laterale.
         PillSwitch(
-            labels = listOf("Bus", "Fermate"),
-            selected = if (showStops) 1 else 0,
-            onSelect = { showStopsChoice = it == 1 },
-            position = rememberTabPosition(if (showStops) 1 else 0),
+            labels = listOf("Bus", "Fermate", "Cotral"),
+            selected = layer,
+            onSelect = { showStopsChoice = it >= 1; showCotralChoice = it == 2 },
+            position = rememberTabPosition(layer),
             modifier = Modifier.padding(top = 12.dp),
         )
         Row(
@@ -1038,7 +1054,7 @@ private fun VehiclesScreen(vm: TransitViewModel) {
             val direction = lineChoice?.headsign?.let { "Direzione → $it · " }.orEmpty()
             val status = direction + when {
                 showStops && mapStops.isEmpty() -> "Carico le fermate…"
-                showStops -> "$total fermate" + (if (filter.isBlank()) "" else " della linea ${filter.trim()}") +
+                showStops -> "$total fermate" + (if (filter.isBlank()) (if (showCotral) " Cotral" else "") else " della linea ${filter.trim()}") +
                     " · tocca un gruppo per ingrandire"
                 state is Load.Failed -> "Posizioni dei mezzi non disponibili"
                 state !is Load.Ready -> "Carico i mezzi…"

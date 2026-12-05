@@ -24,7 +24,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Controllo giornaliero del GTFS statico (vedi [GtfsUpdater]), degli orari Trenitalia dei treni FL
- * (vedi [TrainsUpdater]) e di quelli Cotral di Roma-Lido e Roma-Viterbo (vedi [CotralUpdater]). I controlli sono leggeri; download (48 MB e 14 MB) e ricostruzione
+ * (vedi [TrainsUpdater]) e di quelli Cotral di Roma-Lido e Roma-Viterbo (vedi [CotralUpdater]) e dei bus da e per Roma (vedi [CotralBusUpdater]). I controlli sono leggeri; download (48 MB e 14 MB) e ricostruzione
  * (1–3 minuti) avvengono solo se sono usciti dati nuovi, in
  * primo piano con una notifica discreta, e su rete a consumo solo se i dati attuali stanno per scadere.
  */
@@ -75,6 +75,21 @@ class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Aggiornamento degli orari delle ferrovie Cotral fallito", e)
+                failures++
+            }
+        }
+        if (only != ONLY_GTFS) {
+            try {
+                outcomes += when (val result = CotralBusUpdater(applicationContext).run(force)) {
+                    CotralBusUpdater.Result.UpToDate -> OUTCOME_UP_TO_DATE.also { Log.i(TAG, "Orari dei bus Cotral già aggiornati") }
+                    CotralBusUpdater.Result.WaitingForWifi -> OUTCOME_WAITING_WIFI.also {
+                        Log.i(TAG, "Orari dei bus Cotral nuovi disponibili: si aspetta il Wi-Fi")
+                        enqueueOnWifi(applicationContext)
+                    }
+                    is CotralBusUpdater.Result.Updated -> OUTCOME_UPDATED.also { Log.i(TAG, "Orari dei bus Cotral aggiornati, validi fino al ${result.feedEndDate}") }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Aggiornamento degli orari dei bus Cotral fallito", e)
                 failures++
             }
         }

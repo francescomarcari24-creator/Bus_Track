@@ -34,7 +34,7 @@ object RoutingEngine {
             val gtfsVersion = runCatching {
                 gtfs.db.rawQuery(
                     "SELECT key, value FROM meta WHERE key IN ('source_md5', 'trains_source_id', 'trains_built_at', " +
-                        "'cotral_source_id', 'cotral_built_at') ORDER BY key",
+                        "'cotral_source_id', 'cotral_built_at', 'cotralbus_source_id', 'cotralbus_built_at') ORDER BY key",
                     null,
                 ).use { c -> buildString { while (c.moveToNext()) append(c.getString(1)).append('/') } }
             }.getOrDefault("")

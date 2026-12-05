@@ -54,12 +54,16 @@ internal class CsvReader(input: InputStream) : Closeable {
         while (true) {
             if (n == starts.size) grow()
             if (i < len && line[i] == '"') {
-                // Campo tra virgolette: fino alla virgoletta di chiusura non raddoppiata.
+                // Campo tra virgolette: fino alla virgoletta di chiusura (seguita da virgola o fine riga).
+                // Tollerante come i fogli di calcolo: una virgoletta non raddoppiata in mezzo al testo
+                // (Cotral: "ALATRI | Istituto Magistrale "Pietrobono" # f4702") resta nel testo.
                 val start = i + 1
                 var j = start
                 while (j < len) {
                     if (line[j] == '"') {
-                        if (j + 1 < len && line[j + 1] == '"') j += 2 else break
+                        if (j + 1 < len && line[j + 1] == '"') j += 2
+                        else if (j + 1 == len || line[j + 1] == ',') break
+                        else j++
                     } else {
                         j++
                     }

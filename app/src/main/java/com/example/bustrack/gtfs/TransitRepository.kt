@@ -24,6 +24,8 @@ private const val TAG = "BusTrack"
 private const val TRAIN_WINDOW_SECONDS = 3 * 3600L
 /** Quanto indietro guardare negli orari dei treni: un treno in ritardo non ancora partito resta in elenco. */
 private const val TRAIN_LATE_SECONDS = 90 * 60L
+/** Bus Cotral: corse programmate fino a un'ora fa, che il tempo reale può dare ancora in arrivo. */
+private const val COTRAL_LATE_SECONDS = 60 * 60L
 
 class TransitRepository(private val context: Context) {
 
@@ -100,6 +102,7 @@ class TransitRepository(private val context: Context) {
         val p = parser()
         val db = static()
         if (isTrainStationId(stopId)) return trainDeparturesAt(db, stopId, nowEpochSeconds, maxOf(windowSeconds, TRAIN_WINDOW_SECONDS))
+        if (isCotralBusStopId(stopId)) return cotralBusArrivalsAt(db, stopId, nowEpochSeconds, maxOf(windowSeconds, TRAIN_WINDOW_SECONDS))
         return withContext(Dispatchers.IO) {
             val snapshot = runCatching { fetch(RomeFeeds.TRIP_UPDATES) { p.parseTripUpdates(it) } }
             val live = snapshot.map { s ->
@@ -170,6 +173,30 @@ class TransitRepository(private val context: Context) {
                 shown.takeIf { it.time >= now - 60 && (delay != null || a.time >= now - 60) }
             }.sortedBy { it.time }.take(40)
             StopArrivals(arrivals = arrivals, realtimeAvailable = live?.isSuccess ?: true, feedTimestamp = null)
+        }
+
+    /**
+     * Bus Cotral: orari programmati (finestra più lunga, passano di rado) con il tempo reale della
+     * pagina "Bus in tempo reale" del sito Cotral ([CotralRealtime]), abbinato per orario e capolinea.
+     * Un bus in ritardo resta in elenco finché non passa. Se il sito non risponde restano i programmati.
+     */
+    private suspend fun cotralBusArrivalsAt(db: GtfsStaticDb, stopId: String, now: Long, windowSeconds: Long): StopArrivals =
+        withContext(Dispatchers.IO) {
+            val scheduled = db.scheduledArrivals(stopId, now - COTRAL_LATE_SECONDS, now + windowSeconds, limit = 80)
+            val code = db.stop(stopId)?.code ?: stopId.removePrefix("CB")
+            val live = runCatching { CotralRealtime.passes(code) }
+                .onFailure { Log.w(TAG, "Tempo reale Cotral non disponibile: ${it.message}") }
+            val arrivals = live.getOrNull()?.let { passes ->
+                val last = db.endingAt(scheduled.map { it.tripId }, passes.mapNotNull { p -> p.destinationCode?.let { "CB$it" } })
+                CotralRealtime.apply(scheduled, passes) { last[it] }
+            } ?: scheduled
+            StopArrivals(
+                // Solo i passaggi non ancora avvenuti (all'orario previsto se c'è il tempo reale).
+                arrivals = arrivals.filter { it.time >= now - 60 }
+                    .sortedBy { it.time }.take(60),
+                realtimeAvailable = live.isSuccess,
+                feedTimestamp = null,
+            )
         }
 
     /** Previsioni live di tutte le corse (feed TripUpdates), per seguire i mezzi di una navigazione. */

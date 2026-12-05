@@ -80,11 +80,13 @@ private fun SettingsScreen(onBack: () -> Unit) {
     // Info sui dati in uso: rilette dopo ogni controllo concluso (potrebbero essere cambiati).
     var dbInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
     var trainsInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
+    var cotralBusInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
     var cotralInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
     LaunchedEffect(lastCheck?.state?.isFinished) {
         dbInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentInfo(context) }.getOrNull() }
         trainsInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentTrainsInfo(context) }.getOrNull() }
         cotralInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentCotralInfo(context) }.getOrNull() }
+        cotralBusInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentCotralBusInfo(context) }.getOrNull() }
     }
 
     Column(
@@ -237,6 +239,17 @@ private fun SettingsScreen(onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
+                cotralBusInfo?.let { bus ->
+                    Text(
+                        "Bus Cotral da e per Roma validi fino al ${formatYmd(bus.feedEndDate)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Text(
+                        "Orario Cotral · l'app controlla ogni giorno se ne è uscito uno nuovo (~34 MB)",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -244,7 +257,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("Scarica i nuovi orari solo in Wi‑Fi", style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    "Circa 48 MB per bus e metro, 14 MB per i treni. Se i dati stanno per scadere si scaricano comunque.",
+                    "Circa 48 MB per bus e metro, 14 MB per i treni, 34 MB per i bus Cotral. Se i dati stanno per scadere si scaricano comunque.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -269,6 +282,8 @@ private fun SettingsScreen(onBack: () -> Unit) {
                 "Treni FL: orario ufficiale Trenitalia in NeTEx dal Punto di Accesso Nazionale (NAP); " +
                 "ritardi e binari da ViaggiaTreno; avvisi dall'infomobilità Trenitalia.\n" +
                 "Ferrovie Roma-Lido e Roma-Viterbo: orario Cotral (GTFS ferroviario).\n" +
+                "Bus Cotral da e per Roma: orario Cotral (GTFS dei bus, pagina Open Data di cotralspa.it); " +
+                "ritardi e numero del bus dalla pagina \"Bus in tempo reale\" di cotralspa.it.\n" +
                 "Mappa: © OpenStreetMap contributors, stile e servizio OpenFreeMap, visualizzazione MapLibre.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

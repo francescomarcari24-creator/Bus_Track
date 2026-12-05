@@ -172,6 +172,50 @@ class Timetable(
         }
     }
 
+    /**
+     * Stesso viaggio con le corse prima dell'ultima spostate il più tardi possibile: RAPTOR prende
+     * sempre la prima corsa utile, e se poi si aspetta a lungo il mezzo successivo (bus Cotral ogni
+     * ora o più) conviene partire dopo. L'ultima corsa e quindi l'arrivo restano gli stessi; ogni
+     * corsa precedente diventa l'ultima dello stesso percorso che arriva in tempo per la successiva
+     * (con [minTransferSec] per cambiare alla stessa fermata, o il tratto a piedi in mezzo, come in
+     * [Raptor.route]).
+     */
+    fun departLater(j: RaptorJourney, minTransferSec: Int = 60): RaptorJourney {
+        val legs = j.legs.toMutableList()
+        // Ora entro cui si deve essere scesi dal mezzo precedente (MAX_VALUE: nessun vincolo).
+        var deadline = Int.MAX_VALUE
+        var changed = false
+        for (i in legs.indices.reversed()) {
+            when (val leg = legs[i]) {
+                is RaptorLeg.Transfer -> if (deadline != Int.MAX_VALUE) deadline = deadline + minTransferSec - leg.seconds
+                is RaptorLeg.Ride -> {
+                    var ride = leg
+                    if (deadline != Int.MAX_VALUE) {
+                        val offA = offsetAt(leg.route, leg.alightPos)
+                        // Ultima corsa (dalla stessa in poi) che arriva entro la scadenza: ricerca binaria.
+                        var lo = leg.trip
+                        var hi = routeTripStart[leg.route + 1] - 1
+                        while (lo < hi) {
+                            val mid = (lo + hi + 1) ushr 1
+                            if (tripStart[mid] + offA <= deadline) lo = mid else hi = mid - 1
+                        }
+                        if (lo > leg.trip && tripStart[lo] + offA <= deadline) {
+                            ride = leg.copy(
+                                trip = lo,
+                                departure = tripStart[lo] + offsetAt(leg.route, leg.boardPos),
+                                arrival = tripStart[lo] + offA,
+                            )
+                            legs[i] = ride
+                            changed = true
+                        }
+                    }
+                    deadline = ride.departure - minTransferSec
+                }
+            }
+        }
+        return if (changed) j.copy(legs = legs) else j
+    }
+
     fun stopAt(route: Int, pos: Int) = routeStops[routeStopStart[route] + pos]
     fun offsetAt(route: Int, pos: Int) = routeOffsets[routeStopStart[route] + pos]
     fun routeLength(route: Int) = routeStopStart[route + 1] - routeStopStart[route]

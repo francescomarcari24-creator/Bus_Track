@@ -50,6 +50,8 @@ class ScrollMemory {
 
     /** Scheda Mappa: false = si vedono i bus, true = si vedono le fermate. */
     var mapShowStops by mutableStateOf(false)
+    /** Con [mapShowStops]: fermate dei bus Cotral (livello "Cotral") invece di quelle di Roma Mobilità. */
+    var mapShowCotral by mutableStateOf(false)
     var vehiclesFilter by mutableStateOf("")
 
     /** Scheda Percorso: partenza e arrivo scritti. */
@@ -76,6 +78,7 @@ class ScrollMemory {
         mapLineChoice = null
         fittedLineKey = null
         mapShowStops = false
+        mapShowCotral = false
         vehiclesShowMap = true
         mapResetCount++
     }

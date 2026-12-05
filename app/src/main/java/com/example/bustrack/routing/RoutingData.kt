@@ -12,6 +12,9 @@ import java.time.LocalDate
 /** Velocità a piedi usata per tutti i tratti a piedi: 4,5 km/h. */
 const val WALK_SPEED_MPS = 1.25
 
+/** Tipo di linea interno al motore dei percorsi per i bus Cotral (per "Evita i bus Cotral"). */
+const val ROUTE_TYPE_COTRAL_BUS = 1003
+
 private const val TAG = "BusTrack"
 
 /**
@@ -44,6 +47,9 @@ fun stopNodes(walk: WalkData, day: DayTimetable, lat: DoubleArray, lon: DoubleAr
 const val EXTRA_SNAP_M = 400.0
 /** Cambi a piedi tra una stazione FL e le fermate vicine: fino a questa distanza (come nel grafo). */
 const val EXTRA_FOOT_MAX_M = 500.0
+
+/** Cambi a piedi in linea d'aria tra fermate fuori dalla rete pedonale (già moltiplicati per la deviazione). */
+const val OFF_GRAPH_FOOT_MAX_M = 400.0
 
 
 /** Dati di una corsa per mostrarla (riferita da [Timetable.tripRef]). */
@@ -181,7 +187,8 @@ object TimetableLoader {
             buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) }
         }
         val routeType = IntArray(routeIds.size) { i ->
-            types[tripInfos[byProfile[routeIds[i]]!!.first().ref].routeId] ?: 3
+            val routeId = tripInfos[byProfile[routeIds[i]]!!.first().ref].routeId
+            if (com.example.bustrack.gtfs.isCotralBusRouteId(routeId)) ROUTE_TYPE_COTRAL_BUS else types[routeId] ?: 3
         }
 
         val tt = Timetable(stopIds.size, routeStopStart, routeStops, routeOffsets, routeTripStart, tripStart, tripRef, footStart, footTo, footSec)
@@ -246,11 +253,30 @@ object TimetableLoader {
                 }
             }
         }
+        // Fermate fuori dalla rete pedonale (bus Cotral fuori Roma): cambi in linea d'aria verso le
+        // fermate entro OFF_GRAPH_FOOT_MAX_M (distanza diretta per STRAIGHT_LINE_DETOUR).
+        val snapped = extra.mapTo(HashSet()) { it.first }
+        val offGraph = stopIds.indices.filter { !known[it] && it !in snapped }
+        if (offGraph.isNotEmpty()) {
+            // Celle di ~550 m: le fermate entro 400 m stanno nella cella o in quelle accanto.
+            fun key(i: Int, j: Int) = (i.toLong() shl 32) or (j.toLong() and 0xFFFFFFFFL)
+            val grid = HashMap<Long, MutableList<Int>>()
+            for (i in stopIds.indices) grid.getOrPut(key((lat[i] * 200).toInt(), (lon[i] * 150).toInt())) { ArrayList(4) } += i
+            for (s in offGraph) {
+                val ci = (lat[s] * 200).toInt(); val cj = (lon[s] * 150).toInt()
+                for (di in -1..1) for (dj in -1..1) {
+                    grid[key(ci + di, cj + dj)]?.forEach { t ->
+                        val m = distanceMeters(lat[s], lon[s], lat[t], lon[t]) * RoutePlanner.STRAIGHT_LINE_DETOUR
+                        if (m <= OFF_GRAPH_FOOT_MAX_M) { add(s, t, m); add(t, s, m) }
+                    }
+                }
+            }
+        }
         for ((k, meters) in best) {
             val sec = (meters / WALK_SPEED_MPS).toInt()
             footLists[(k shr 32).toInt()] += Triple(k.toInt(), sec, sec)
         }
-        if (extra.isNotEmpty()) Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, cambi a piedi aggiunti: ${best.size}")
+        Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, fermate fuori rete: ${offGraph.size}, cambi a piedi aggiunti: ${best.size}")
     }
 
     internal fun indexOf(stopIds: Array<String>): Map<String, Int> =
@@ -265,7 +291,8 @@ object TimetableLoader {
 object TimetableCache {
     // 4: cambi a piedi anche per le stazioni FL. 5: anche dagli altri accessi delle stazioni.
     // 6: ingressi di metro e stazioni FL da OpenStreetMap (la loro versione è nella chiave dei dati).
-    private const val FORMAT = 6
+    // 7: bus Cotral (tipo di linea a parte, cambi in linea d'aria fuori dalla rete pedonale).
+    private const val FORMAT = 7
     private const val PREFIX = "timetable-"
 
     private fun file(context: Context, date: LocalDate, dataKey: String) =

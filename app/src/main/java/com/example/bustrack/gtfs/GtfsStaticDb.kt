@@ -180,6 +180,28 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             .take(limit)
     }
 
+    /**
+     * Capolinea delle corse indicate, scelto tra [candidates] (fermate): corsa → fermata finale, per le
+     * corse che terminano in una di esse. Ricerca per chiave (fermata, profilo, ultima posizione):
+     * profile_stops non ha un indice per profilo, e scorrerla tutta richiederebbe decine di secondi.
+     */
+    fun endingAt(tripIds: Collection<String>, candidates: Collection<String>): Map<String, String> = buildMap {
+        if (!hasProfileLengths || candidates.isEmpty()) return@buildMap
+        val stops = candidates.distinct()
+        tripIds.distinct().chunked(400).forEach { chunk ->
+            db.rawQuery(
+                """
+                SELECT t.trip_id, ps.stop_id FROM trips t
+                JOIN profile_lengths pl ON pl.profile_id = t.profile_id
+                JOIN profile_stops ps ON ps.stop_id IN (${stops.joinToString(",") { "?" }})
+                  AND ps.profile_id = t.profile_id AND ps.idx = pl.stop_count - 1
+                WHERE t.trip_id IN (${chunk.joinToString(",") { "?" }})
+                """.trimIndent(),
+                (stops + chunk).toTypedArray(),
+            ).use { c -> while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+        }
+    }
+
     /** service_id delle corse indicate (quelle sconosciute mancano dalla mappa). */
     fun serviceIds(tripIds: Collection<String>): Map<String, String> = buildMap {
         tripIds.distinct().chunked(500).forEach { chunk ->
@@ -308,7 +330,10 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
         /** Ferrovie Roma-Lido e Roma-Viterbo (tools/build_cotral_db.py): incluso nell'app e scaricato (CotralUpdater). */
         private const val COTRAL_ASSET_NAME = "cotral.db"
         private const val COTRAL_DOWNLOADED_NAME = "cotral-downloaded.db"
-        /** Database usato dall'app: quello di Roma Mobilità con dentro anche i treni FL e le ferrovie Cotral. */
+        /** Bus Cotral da e per Roma (tools/build_cotral_bus_db.py): incluso nell'app e scaricato (CotralBusUpdater). */
+        private const val COTRAL_BUS_ASSET_NAME = "cotralbus.db"
+        private const val COTRAL_BUS_DOWNLOADED_NAME = "cotralbus-downloaded.db"
+        /** Database usato dall'app: quello di Roma Mobilità con dentro anche treni FL, ferrovie e bus Cotral. */
         private const val MERGED_NAME = "gtfs-merged.db"
         /** Versione dello schema che questa versione dell'app sa leggere. */
         const val SCHEMA_VERSION = 5
@@ -326,9 +351,8 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             val trainsFeedEndDate: String? = null,
             /** Database unito: da quale database di Roma Mobilità è stato fatto. */
             val mergedBase: String? = null,
-            /** Database unito: quale database delle ferrovie Cotral contiene (identificativo e data). */
-            val cotralSourceId: String? = null,
-            val cotralBuiltAt: String? = null,
+            /** Tutta la tabella meta (nel database unito: "<prefisso>_source_id"… di ogni database aggiunto). */
+            val meta: Map<String, String> = emptyMap(),
         )
 
         fun readInfo(file: File): DbInfo? {
@@ -348,8 +372,7 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
                         trainsBuiltAt = meta["trains_built_at"],
                         trainsFeedEndDate = meta["trains_feed_end_date"],
                         mergedBase = meta["merged_base"],
-                        cotralSourceId = meta["cotral_source_id"],
-                        cotralBuiltAt = meta["cotral_built_at"],
+                        meta = meta,
                     )
                 }
             }.getOrNull()
@@ -383,6 +406,20 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
 
         /** Come [installDownloaded], per il database delle ferrovie Cotral. */
         fun installCotral(context: Context, built: File) = install(context, built, COTRAL_DOWNLOADED_NAME)
+
+        /** Info del database dei bus Cotral in uso (per il suo aggiornamento automatico). */
+        fun currentCotralBusInfo(context: Context): DbInfo? = chooseCotralBus(context.applicationContext)?.let(::readInfo)
+
+        /** Come [installDownloaded], per il database dei bus Cotral. */
+        fun installCotralBus(context: Context, built: File) = install(context, built, COTRAL_BUS_DOWNLOADED_NAME)
+
+        /** Coordinate delle fermate del solo database di Roma Mobilità (cioè di "Roma", per i bus Cotral). */
+        fun forEachBaseStop(context: Context, action: (lat: Double, lon: Double) -> Unit) {
+            val base = chooseBase(context.applicationContext)
+            SQLiteDatabase.openDatabase(base.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery("SELECT lat, lon FROM stops", null).use { c -> while (c.moveToNext()) action(c.getDouble(0), c.getDouble(1)) }
+            }
+        }
 
         private fun install(context: Context, built: File, name: String) {
             val target = File(context.noBackupFilesDir, name)
@@ -449,6 +486,12 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
         /** Database delle ferrovie Cotral (Roma-Lido, Roma-Viterbo) da usare (null se manca). */
         private fun chooseCotral(context: Context): File? = chooseExtra(context, COTRAL_ASSET_NAME, COTRAL_DOWNLOADED_NAME)
 
+        /** Database dei bus Cotral da e per Roma da usare (null se manca). */
+        private fun chooseCotralBus(context: Context): File? = chooseExtra(context, COTRAL_BUS_ASSET_NAME, COTRAL_BUS_DOWNLOADED_NAME)
+
+        /** Prefissi delle chiavi in meta dei database aggiuntivi, nell'ordine di unione. */
+        private val EXTRA_PREFIXES = listOf("trains", "cotral", "cotralbus")
+
         /** Database da unire a quello di Roma Mobilità: file, info e prefisso delle sue chiavi in meta. */
         private class Extra(val file: File, val info: DbInfo, val metaPrefix: String)
 
@@ -464,20 +507,23 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             val extras = listOfNotNull(
                 chooseTrains(context)?.let { f -> readInfo(f)?.takeIf { it.schemaVersion == SCHEMA_VERSION }?.let { Extra(f, it, "trains") } },
                 chooseCotral(context)?.let { f -> readInfo(f)?.takeIf { it.schemaVersion == SCHEMA_VERSION }?.let { Extra(f, it, "cotral") } },
+                chooseCotralBus(context)?.let { f -> readInfo(f)?.takeIf { it.schemaVersion == SCHEMA_VERSION }?.let { Extra(f, it, "cotralbus") } },
             )
             if (extras.isEmpty()) return base
             val baseKey = "${base.name}|${baseInfo.sourceMd5}|${baseInfo.builtAt}"
             val merged = File(context.noBackupFilesDir, MERGED_NAME)
             readInfo(merged)?.let { m ->
-                val trains = extras.firstOrNull { it.metaPrefix == "trains" }?.info
-                val cotral = extras.firstOrNull { it.metaPrefix == "cotral" }?.info
-                if (m.mergedBase == baseKey &&
-                    m.trainsBuiltAt.orEmpty() == trains?.builtAt.orEmpty() && m.trainsSourceId.orEmpty() == trains?.sourceId.orEmpty() &&
-                    m.cotralBuiltAt.orEmpty() == cotral?.builtAt.orEmpty() && m.cotralSourceId.orEmpty() == cotral?.sourceId.orEmpty()
-                ) return merged
+                // Ancora valido se è fatto dallo stesso database di Roma Mobilità e contiene esattamente
+                // gli stessi database aggiuntivi (stessa origine e stessa data di costruzione).
+                val same = EXTRA_PREFIXES.all { p ->
+                    val info = extras.firstOrNull { it.metaPrefix == p }?.info
+                    m.meta["${p}_built_at"].orEmpty() == info?.builtAt.orEmpty() &&
+                        m.meta["${p}_source_id"].orEmpty() == info?.sourceId.orEmpty()
+                }
+                if (m.mergedBase == baseKey && same) return merged
             }
             return runCatching { merge(base, extras, baseKey, merged) }
-                .onFailure { android.util.Log.e("BusTrack", "Unione con treni FL e ferrovie Cotral non riuscita", it) }
+                .onFailure { android.util.Log.e("BusTrack", "Unione con treni FL e Cotral non riuscita", it) }
                 .getOrDefault(base)
         }
 

@@ -39,6 +39,7 @@ class AppSettings private constructor(context: Context) {
             noTram = prefs.getBoolean(KEY_ROUTE_NO_TRAM, false),
             avoidStairs = prefs.getBoolean(KEY_ROUTE_AVOID_STAIRS, false),
             noTrains = prefs.getBoolean(KEY_ROUTE_NO_TRAINS, false),
+            noCotral = prefs.getBoolean(KEY_ROUTE_NO_COTRAL, false),
         )
     )
     /** Preferenze sul percorso della scheda Nav. */
@@ -53,6 +54,7 @@ class AppSettings private constructor(context: Context) {
             .putBoolean(KEY_ROUTE_NO_TRAM, value.noTram)
             .putBoolean(KEY_ROUTE_AVOID_STAIRS, value.avoidStairs)
             .putBoolean(KEY_ROUTE_NO_TRAINS, value.noTrains)
+            .putBoolean(KEY_ROUTE_NO_COTRAL, value.noCotral)
             .apply()
     }
 
@@ -130,6 +132,7 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_ROUTE_NO_METRO = "route_no_metro"
         private const val KEY_ROUTE_AVOID_STAIRS = "route_avoid_stairs"
         private const val KEY_ROUTE_NO_TRAINS = "route_no_trains"
+        private const val KEY_ROUTE_NO_COTRAL = "route_no_cotral"
         private const val KEY_ROUTE_NO_TRAM = "route_no_tram"
         const val DEFAULT_RADIUS_M = 1000
         val RADIUS_OPTIONS = listOf(500, 1000, 1500, 2000)
