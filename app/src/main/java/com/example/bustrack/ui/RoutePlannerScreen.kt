@@ -266,9 +266,10 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
                             searching = state.searchingPlaces && query.trim().length >= 2,
                             showMyLocation = focused == PlaceField.FROM,
                             queryBlank = query.trim().length < 2,
-                            shortcuts = if (focused == PlaceField.TO) shortcuts else emptyList(),
+                            // A campo vuoto Casa, Lavoro e Mappa stanno nel pannello che sale dal campo.
+                            shortcuts = if (focused == PlaceField.TO && query.trim().length >= 2) shortcuts else emptyList(),
                             onPick = { place -> pick(focused!!, place) },
-                            onPickOnMap = if (focused == PlaceField.TO) {
+                            onPickOnMap = if (focused == PlaceField.TO && query.trim().length >= 2) {
                                 { focusManager.clearFocus(); pickOnMap() }
                             } else null,
                         )
@@ -325,9 +326,17 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
             PlaceField.TO -> to
             null -> ""
         }
+        // Per la meta il pannello ha in cima anche i tasti Casa · Lavoro · Mappa (come nella Home),
+        // quindi compare anche senza ricerche recenti.
+        val panelField = focused
         NavRecentsPanel(
-            visible = active == null && focused != null && fieldText.isBlank() && recents.isNotEmpty() && !inPreview,
+            visible = active == null && panelField != null && fieldText.isBlank() &&
+                (recents.isNotEmpty() || panelField == PlaceField.TO) && !inPreview,
             items = recents,
+            shortcuts = if (panelField == PlaceField.TO) shortcuts else emptyList(),
+            onPickOnMap = if (panelField == PlaceField.TO) {
+                { focusManager.clearFocus(); pickOnMap() }
+            } else null,
             onPick = { place -> pick(focused ?: PlaceField.TO, place) },
             onClear = nav.recents::clear,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = panelBottom - 4.dp),
@@ -915,6 +924,10 @@ private fun JourneyCard(j: JourneyView, now: Long, onClick: () -> Unit) {
 private fun NavRecentsPanel(
     visible: Boolean,
     items: List<Place>,
+    /** Casa e Lavoro (solo per la meta): tasti in cima al pannello, come nella Home. */
+    shortcuts: List<Place>,
+    /** Tasto "Mappa" accanto a Casa e Lavoro (solo per la meta). */
+    onPickOnMap: (() -> Unit)?,
     onPick: (Place) -> Unit,
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
@@ -937,7 +950,15 @@ private fun NavRecentsPanel(
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 8.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
+                if (shortcuts.isNotEmpty() || onPickOnMap != null) {
+                    NavShortcutPills(
+                        shortcuts,
+                        onPick = onPick,
+                        onPickOnMap = onPickOnMap,
+                        modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                    )
+                }
+                if (items.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
                     Text(
                         "Ricerche recenti",
                         style = MaterialTheme.typography.labelLarge,
@@ -1264,28 +1285,38 @@ private fun AlertRow(a: com.example.bustrack.gtfs.ServiceAlert) {
  * navigazione verso quel luogo. Si vedono solo quelli da proporre (vedi NavigationModel.shortcuts).
  */
 @Composable
-internal fun NavShortcutPills(places: List<Place>, onPick: (Place) -> Unit, modifier: Modifier = Modifier) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier.fillMaxWidth()) {
-        places.forEach { p ->
-            Surface(
-                onClick = { onPick(p) },
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 4.dp,
-                tonalElevation = 3.dp,
-                modifier = Modifier.weight(1f).height(48.dp),
+internal fun NavShortcutPills(
+    places: List<Place>,
+    onPick: (Place) -> Unit,
+    modifier: Modifier = Modifier,
+    /** Se indicato, ultimo tasto "Mappa" per scegliere la meta sulla mappa (scheda Nav). */
+    onPickOnMap: (() -> Unit)? = null,
+) {
+    @Composable
+    fun androidx.compose.foundation.layout.RowScope.Pill(icon: ImageVector, label: String, onClick: () -> Unit) {
+        Surface(
+            onClick = onClick,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 4.dp,
+            tonalElevation = 3.dp,
+            modifier = Modifier.weight(1f).height(48.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                // Margini stretti: con tre tasti (Casa, Lavoro, Mappa) le scritte devono starci intere.
+                modifier = Modifier.padding(horizontal = 8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                ) {
-                    Icon(placeIcon(p), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(p.name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                }
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
             }
         }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier.fillMaxWidth()) {
+        places.forEach { p -> Pill(placeIcon(p), p.name) { onPick(p) } }
+        onPickOnMap?.let { Pill(Icons.Rounded.LocationOn, "Mappa", it) }
     }
 }
 
