@@ -73,6 +73,51 @@ class RaptorTest {
     }
 
     @Test
+    fun arriveByFindsLatestDeparture() {
+        // Stessa rete del test precedente, corse ogni 10 minuti dalle 7:00 alle 8:50 su ogni linea.
+        val every10 = (0 until 12).map { 7 * 3600 + it * 600 }
+        val tt = timetable(
+            4,
+            listOf(
+                R(listOf(0, 1, 3), listOf(0, 600, 3600), every10),   // diretta: un'ora di viaggio
+                R(listOf(0, 1), listOf(0, 300), every10),            // 0 -> 1 in 5 minuti
+                R(listOf(2, 3), listOf(0, 600), every10),            // 2 -> 3 in 10 minuti
+            ),
+            foot = mapOf(1 to listOf(2 to 120), 2 to listOf(1 to 120)),
+        )
+        // Arrivo a 3 entro le 8:30, con 3 minuti a piedi dalla fermata 3 alla meta e 2 dalla partenza a 0.
+        val deadline = 8 * 3600 + 30 * 60
+        val rev = tt.reversed()
+        val found = Raptor(rev.table).route(sources = mapOf(3 to 180 - deadline), targets = mapOf(0 to 120))
+            .map { rev.toForward(tt, it) }
+        val best = found.last() // più mezzi, partenza più tardi
+        assertEquals(2, best.rides)
+        val legs = best.legs
+        val first = legs.first() as RaptorLeg.Ride
+        val last = legs.last() as RaptorLeg.Ride
+        // Ultima corsa da 2 che arriva a 3 entro le 8:27: parte alle 8:10 (arrivo 8:20); per prenderla
+        // si arriva a 2 entro le 8:10 dalla linea 0 -> 1 (arrivo a 1 entro le 8:08): quella delle 8:00.
+        assertEquals(8 * 3600 + 600, last.departure)
+        assertEquals(8 * 3600 + 1200, last.arrival)
+        assertEquals(2, last.fromStop)
+        assertEquals(3, last.toStop)
+        assertEquals(0, last.boardPos)
+        assertEquals(1, last.alightPos)
+        assertEquals(8 * 3600, first.departure)
+        assertEquals(0, first.fromStop)
+        assertEquals(1, first.toStop)
+        assertTrue(legs[1] is RaptorLeg.Transfer && (legs[1] as RaptorLeg.Transfer).fromStop == 1)
+        // Le corse indicate sono quelle vere della tabella originale.
+        assertEquals(8 * 3600, tt.tripStart[first.trip])
+        assertEquals(8 * 3600 + 600, tt.tripStart[last.trip])
+        // La diretta: l'ultima che arriva entro le 8:27 è quella delle 7:20 (arrivo 8:20).
+        val direct = found.first { it.rides == 1 }.legs.single() as RaptorLeg.Ride
+        assertEquals(7 * 3600 + 1200, direct.departure)
+        assertEquals(0, direct.boardPos)
+        assertEquals(2, direct.alightPos)
+    }
+
+    @Test
     fun liveDelaysReorderTripsAndPhantomsAreDropped() {
         // Corse alle 8:00 (ref 0), 8:10 (ref 1), 8:20 (ref 2); da 0 a 1 in 10 minuti.
         val tt = timetable(2, listOf(R(listOf(0, 1), listOf(0, 600), listOf(8 * 3600, 8 * 3600 + 600, 8 * 3600 + 1200))))

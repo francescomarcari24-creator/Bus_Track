@@ -44,7 +44,8 @@ I dati sono quelli aperti di **Roma Mobilità** (orari GTFS e feed in tempo real
 - Partenza dalla posizione attuale o da un luogo scelto; arrivo cercando una fermata, un indirizzo o un luogo, oppure scegliendolo sulla mappa.
 - Percorsi calcolati **sul telefono** con l'algoritmo **RAPTOR**, usando gli orari del giorno **corretti con i ritardi in tempo reale**.
 - **Tratti a piedi sulla rete pedonale reale** (OpenStreetMap), con **indicazioni strada per strada** ("Gira a destra in Via Milano e prosegui per 120 m").
-- **Preferenze**: meno tratti a piedi, meno cambi, evita la metro, evita il tram, evita le scale (anche nei cambi a piedi tra fermate).
+- **Orario**: in partenza adesso, a un'ora scelta oppure **in arrivo entro un'ora**, oggi o un altro giorno: l'app dice a che ora uscire.
+- **Preferenze**: meno tratti a piedi, meno cambi, evita la metro, evita il tram, evita i treni regionali, evita le scale (anche nei cambi a piedi tra fermate).
 - **Avvisi di servizio** sulle linee e paline del percorso.
 - Durante il viaggio:
   - elenco dei passi con attese, orari live e posizione del mezzo;

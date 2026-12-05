@@ -125,6 +125,15 @@ data class NavigationState(
  */
 data class NavProgress(val leg: Int, val remainingMeters: Int?, val rideStop: Int? = null)
 
+/**
+ * Quando viaggiare: adesso, in partenza a un'ora data o in arrivo entro un'ora data ([epoch], epoch
+ * secondi). Con [ARRIVE] i percorsi indicano a che ora uscire.
+ */
+data class TimeChoice(val mode: Mode = Mode.NOW, val epoch: Long = 0L) {
+    enum class Mode { NOW, DEPART, ARRIVE }
+    val isNow: Boolean get() = mode == Mode.NOW
+}
+
 /** Percorso ricalcolato alle [at] (epoch secondi) per il motivo [reason]. */
 data class RerouteNotice(val at: Long, val reason: String)
 
@@ -148,6 +157,20 @@ class NavigationModel(
      */
     fun setOptions(value: com.example.bustrack.routing.PlanOptions) {
         settings.setRouteOptions(value)
+        if (_state.value.destination != null) {
+            _state.update { it.copy(active = null, live = emptyMap(), progress = null, reroute = null) }
+            plan()
+        }
+    }
+
+    private val _time = MutableStateFlow(TimeChoice())
+    /** Orario di partenza o di arrivo scelto (non salvato: riaprendo l'app si torna ad "adesso"). */
+    val time: StateFlow<TimeChoice> = _time
+
+    /** Cambia l'orario e, se c'è già una meta, ricalcola (come per le preferenze). */
+    fun setTime(value: TimeChoice) {
+        if (value == _time.value) return
+        _time.value = value
         if (_state.value.destination != null) {
             _state.update { it.copy(active = null, live = emptyMap(), progress = null, reroute = null) }
             plan()
@@ -318,7 +341,7 @@ class NavigationModel(
                     Place("La tua posizione", null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
                 }
                 _state.update { it.copy(plan = PlanStatus.Preparing) }
-                val status = compute(origin, dest) { _state.update { it.copy(plan = PlanStatus.Searching) } }
+                val status = compute(origin, dest, _time.value) { _state.update { it.copy(plan = PlanStatus.Searching) } }
                 _state.update { it.copy(plan = status) }
             } catch (e: CancellationException) {
                 throw e
@@ -333,22 +356,37 @@ class NavigationModel(
     suspend fun bestJourney(origin: Place, dest: Place): JourneyView? =
         (compute(origin, dest) as? PlanStatus.Ready)?.journeys?.firstOrNull()
 
-    /** Percorsi da [origin] a [dest] in partenza adesso, con i dati live se raggiungibili. */
-    private suspend fun compute(origin: Place, dest: Place, onSearching: () -> Unit = {}): PlanStatus {
+    /**
+     * Percorsi da [origin] a [dest] secondo [time] (adesso, se non indicato), con i dati live se
+     * raggiungibili e se l'orario è vicino ad adesso (più in là i ritardi di ora non valgono).
+     */
+    private suspend fun compute(origin: Place, dest: Place, time: TimeChoice = TimeChoice(), onSearching: () -> Unit = {}): PlanStatus {
         val now = System.currentTimeMillis() / 1000
+        val at = if (time.isNow) now else time.epoch
+        val arriveBy = time.mode == TimeChoice.Mode.ARRIVE
+        // Giorno degli orari: quello della partenza, o dell'arrivo (le corse dopo mezzanotte del giorno
+        // prima sono comprese negli orari di ogni giorno).
+        val date = java.time.Instant.ofEpochSecond(at).atZone(ROME).toLocalDate()
+        // Dati live solo se il viaggio è entro un'ora circa da adesso.
+        val useLive = time.isNow || (if (arriveBy) at - now < 3 * 3600 else kotlin.math.abs(at - now) < 3600)
         // Previsioni live scaricate intanto che si preparano gli orari.
-        val liveJob = scope.async { withTimeoutOrNull(8_000) { runCatching { repo.tripUpdates() }.getOrNull() } }
-        val planner = RoutingEngine.prepare(app)
+        val liveJob = if (useLive) scope.async { withTimeoutOrNull(8_000) { runCatching { repo.tripUpdates() }.getOrNull() } } else null
+        val planner = RoutingEngine.prepare(app, date)
         onSearching()
-        val live = liveJob.await()?.let { snapshot -> liveInfo(snapshot.items, now) }
+        val live = liveJob?.await()?.let { snapshot -> liveInfo(snapshot.items, now) }
         val result = withContext(Dispatchers.Default) {
-            planner.plan(origin.lat, origin.lon, dest.lat, dest.lon, now, options.value, live)
+            planner.plan(origin.lat, origin.lon, dest.lat, dest.lon, at, options.value, live, arriveBy)
+        }
+        val whenText = when (time.mode) {
+            TimeChoice.Mode.NOW -> "in partenza adesso"
+            TimeChoice.Mode.DEPART -> "in partenza a quell'ora"
+            TimeChoice.Mode.ARRIVE -> "per arrivare entro quell'ora"
         }
         return when (result) {
             RoutePlanner.Result.OffNetwork -> PlanStatus.Failed("Partenza o arrivo fuori dalla zona coperta (Roma).")
             RoutePlanner.Result.NoRoute -> PlanStatus.Failed(
-                if (options.value == com.example.bustrack.routing.PlanOptions()) "Nessun percorso trovato in partenza adesso."
-                else "Nessun percorso trovato in partenza adesso con le preferenze scelte."
+                if (options.value == com.example.bustrack.routing.PlanOptions()) "Nessun percorso trovato $whenText."
+                else "Nessun percorso trovato $whenText con le preferenze scelte."
             )
             is RoutePlanner.Result.Journeys ->
                 PlanStatus.Ready(withContext(Dispatchers.IO) { result.journeys.map { toView(it, origin, dest) } }, live = live != null)
@@ -661,6 +699,7 @@ class NavigationModel(
 
     companion object {
         private const val TAG = "BusTrack"
+        private val ROME: java.time.ZoneId = java.time.ZoneId.of("Europe/Rome")
         /** Entro questa distanza da Casa (o Lavoro) quella meta non si propone. */
         private const val SHORTCUT_NEAR_M = 500.0
 

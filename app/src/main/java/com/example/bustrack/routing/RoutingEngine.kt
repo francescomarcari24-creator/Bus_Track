@@ -21,13 +21,13 @@ object RoutingEngine {
     private val rome: ZoneId = ZoneId.of("Europe/Rome")
     private val mutex = Mutex()
     @Volatile private var walk: WalkData? = null
-    @Volatile private var planner: RoutePlanner? = null
-    @Volatile private var plannerKey: String? = null
+    /** Motori pronti per giorno (oggi e, al massimo, un altro giorno scelto nel navigatore). */
+    private val planners = LinkedHashMap<String, RoutePlanner>()
 
-    /** Prepara il motore per oggi (non fa nulla se è già pronto). */
-    suspend fun prepare(context: Context): RoutePlanner = withContext(Dispatchers.Default) {
+    /** Prepara il motore per il giorno [date] (oggi se non indicato; non fa nulla se è già pronto). */
+    suspend fun prepare(context: Context, date: LocalDate? = null): RoutePlanner = withContext(Dispatchers.Default) {
         mutex.withLock {
-            val today = LocalDate.now(rome)
+            val today = date ?: LocalDate.now(rome)
             val gtfs = GtfsStaticDb.shared(context)
             // Versione dei dati: cambia con un nuovo GTFS (aggiornato dall'app) o un nuovo grafo.
             // (anche gli orari dei treni FL, uniti allo stesso database).
@@ -39,7 +39,7 @@ object RoutingEngine {
             }.getOrDefault("")
             val dataKey = "$gtfsVersion|walk2"
             val key = "$today|$dataKey"
-            planner?.takeIf { plannerKey == key }?.let { return@withLock it }
+            planners[key]?.let { return@withLock it }
             val started = System.nanoTime()
             val w = walk ?: WalkData.load(context).also { walk = it }
             val day = TimetableCache.load(context, today, dataKey)
@@ -51,8 +51,9 @@ object RoutingEngine {
             }
             val (node, gap) = stopNodes(w, day, lat, lon)
             RoutePlanner(w.graph, day, lat, lon, today.atStartOfDay(rome).toEpochSecond(), node, gap).also {
-                planner = it
-                plannerKey = key
+                // Si tengono in memoria al massimo due giorni (oggi e quello scelto), più vecchi fuori.
+                planners[key] = it
+                while (planners.size > 2) planners.remove(planners.keys.first())
                 Log.i("BusTrack", "Motore percorsi pronto in ${(System.nanoTime() - started) / 1_000_000} ms")
             }
         }

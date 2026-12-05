@@ -84,6 +84,94 @@ class Timetable(
         footStart, footTo, sec,
     )
 
+    /**
+     * Orari "a ritroso" per cercare l'ultima partenza utile per arrivare entro un'ora: il tempo è
+     * rovesciato (t → −t), ogni percorso è percorso al contrario e ogni cambio a piedi va nel verso
+     * opposto. Un RAPTOR normale su questa tabella trova l'arrivo "più presto" nel tempo rovesciato,
+     * cioè la partenza più tardi nel tempo vero. Stessi indici di percorsi e fermate; le corse
+     * si traducono con [Reversed.tripOf].
+     */
+    fun reversed(): Reversed {
+        val rOffsets = IntArray(routeOffsets.size)
+        val rStops = IntArray(routeStops.size)
+        for (r in 0 until routeCount) {
+            val from = routeStopStart[r]
+            val len = routeLength(r)
+            val last = routeOffsets[from + len - 1]
+            for (j in 0 until len) {
+                rStops[from + j] = routeStops[from + len - 1 - j]
+                rOffsets[from + j] = last - routeOffsets[from + len - 1 - j]
+            }
+        }
+        // Le corse di un percorso non si sorpassano: in ordine di partenza rovesciata sono al contrario.
+        val rStart = IntArray(tripStart.size)
+        val rRef = IntArray(tripStart.size)
+        val origTrip = IntArray(tripStart.size)
+        for (r in 0 until routeCount) {
+            val a = routeTripStart[r]
+            val b = routeTripStart[r + 1]
+            val last = routeOffsets[routeStopStart[r] + routeLength(r) - 1]
+            for (i in a until b) {
+                val o = b - 1 - (i - a)
+                rStart[i] = -(tripStart[o] + last)
+                rRef[i] = tripRef[o]
+                origTrip[i] = o
+            }
+        }
+        // Cambi a piedi al contrario: da q verso s con la stessa durata di s → q.
+        val count = IntArray(stopCount + 1)
+        for (s in 0 until stopCount) for (i in footStart[s] until footStart[s + 1]) count[footTo[i] + 1]++
+        for (s in 0 until stopCount) count[s + 1] += count[s]
+        val rFootStart = count.copyOf()
+        val rFootTo = IntArray(footTo.size)
+        val rFootSec = IntArray(footSec.size)
+        val fill = count.copyOf()
+        for (s in 0 until stopCount) {
+            for (i in footStart[s] until footStart[s + 1]) {
+                val q = footTo[i]
+                rFootTo[fill[q]] = s
+                rFootSec[fill[q]] = footSec[i]
+                fill[q]++
+            }
+        }
+        val table = Timetable(
+            stopCount, routeStopStart, rStops, rOffsets, routeTripStart, rStart, rRef,
+            rFootStart, rFootTo, rFootSec,
+        )
+        return Reversed(table, origTrip)
+    }
+
+    /** Tabella rovesciata ([reversed]) e, per ogni sua corsa, l'indice della corsa originale. */
+    class Reversed(val table: Timetable, private val origTrip: IntArray) {
+        fun tripOf(reversedTrip: Int) = origTrip[reversedTrip]
+
+        /**
+         * Viaggio trovato sulla tabella rovesciata, riportato nel tempo e nel verso veri: tratti in
+         * ordine inverso, salita e discesa scambiate, orari col segno cambiato.
+         */
+        fun toForward(original: Timetable, j: RaptorJourney): RaptorJourney {
+            val legs = j.legs.asReversed().map { leg ->
+                when (leg) {
+                    is RaptorLeg.Ride -> {
+                        val len = original.routeLength(leg.route)
+                        RaptorLeg.Ride(
+                            route = leg.route,
+                            trip = tripOf(leg.trip),
+                            fromStop = leg.toStop,
+                            toStop = leg.fromStop,
+                            boardPos = len - 1 - leg.alightPos,
+                            alightPos = len - 1 - leg.boardPos,
+                            departure = -leg.arrival,
+                            arrival = -leg.departure,
+                        )
+                    }
+                    is RaptorLeg.Transfer -> RaptorLeg.Transfer(leg.toStop, leg.fromStop, leg.seconds)
+                }
+            }
+            return RaptorJourney(firstStop = j.lastStop, lastStop = j.firstStop, legs = legs, arrival = -j.arrival, rides = j.rides)
+        }
+    }
+
     fun stopAt(route: Int, pos: Int) = routeStops[routeStopStart[route] + pos]
     fun offsetAt(route: Int, pos: Int) = routeOffsets[routeStopStart[route] + pos]
     fun routeLength(route: Int) = routeStopStart[route + 1] - routeStopStart[route]

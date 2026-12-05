@@ -42,6 +42,8 @@ data class PlanOptions(
     val noTram: Boolean = false,
     /** Percorsi a piedi senza scalinate, quando c'è un'alternativa. */
     val avoidStairs: Boolean = false,
+    /** Esclude i treni regionali FL (route_type 2). */
+    val noTrains: Boolean = false,
 )
 
 /**
@@ -90,30 +92,36 @@ class RoutePlanner(
         data object NoRoute : Result
     }
 
+    /**
+     * Percorsi da A a B. Con [arriveBy] falso si parte non prima di [timeEpoch] e si cerca l'arrivo
+     * più presto; con [arriveBy] vero si deve arrivare entro [timeEpoch] e si cerca la partenza più
+     * tardi (RAPTOR sulla tabella rovesciata, vedi [Timetable.reversed]).
+     */
     fun plan(
         fromLat: Double,
         fromLon: Double,
         toLat: Double,
         toLon: Double,
-        departEpoch: Long,
+        timeEpoch: Long,
         options: PlanOptions = PlanOptions(),
         live: LiveInfo? = null,
+        arriveBy: Boolean = false,
     ): Result {
         // Meno tratti a piedi: fermate più vicine, cambi a piedi brevi, tutto a piedi solo se vicino.
         val accessMax = if (options.lessWalking) 600.0 else ACCESS_MAX_M
         val walkOnlyMax = if (options.lessWalking) 1_000.0 else WALK_ONLY_MAX_M
         val maxFootSec = if (options.lessWalking) (250 / WALK_SPEED_MPS).toInt() else Int.MAX_VALUE
-        val allowed = if (options.noMetro || options.noTram) {
+        val allowed = if (options.noMetro || options.noTram || options.noTrains) {
             BooleanArray(day.routeType.size) { r ->
                 val t = day.routeType[r]
-                !(options.noMetro && t == 1) && !(options.noTram && t == 0)
+                !(options.noMetro && t == 1) && !(options.noTram && t == 0) && !(options.noTrains && t == 2)
             }
         } else null
         val fromNode = graph.nearestNode(fromLat, fromLon, SNAP_MAX_M) ?: return Result.OffNetwork
         val toNode = graph.nearestNode(toLat, toLon, SNAP_MAX_M) ?: return Result.OffNetwork
         val fromGap = distanceMeters(fromLat, fromLon, graph.nodeLat[fromNode], graph.nodeLon[fromNode])
         val toGap = distanceMeters(toLat, toLon, graph.nodeLat[toNode], graph.nodeLon[toNode])
-        val now = (departEpoch - dayStartEpoch).toInt()
+        val now = (timeEpoch - dayStartEpoch).toInt()
         // Evita le scale: cambi a piedi con le durate della via senza scale (pre-calcolate nel grafo).
         val base = if (options.avoidStairs) day.timetable.withFootSec(day.footSecFlat) else day.timetable
         val tt = live?.let { adjustedTimetable(base, it, now) } ?: base
@@ -124,19 +132,19 @@ class RoutePlanner(
         val fromTree = graph.shortestFrom(fromNode, maxOf(accessMax, walkOnlyMax), stairs)
         val toTree = graph.shortestFrom(toNode, accessMax, stairs)
 
-        // Fermate raggiungibili a piedi dalla partenza, e da cui si raggiunge a piedi la meta.
-        val sources = HashMap<Int, Int>()
-        val targets = HashMap<Int, Int>()
+        // Fermate raggiungibili a piedi dalla partenza, e da cui si raggiunge a piedi la meta (secondi a piedi).
+        val access = HashMap<Int, Int>()
+        val egress = HashMap<Int, Int>()
         for (s in stopNode.indices) {
             val n = stopNode[s]
             if (n < 0) continue
             fromTree.distanceTo(n)?.let { d ->
                 val m = d + fromGap + stopNodeGap[s]
-                if (m <= accessMax) sources[s] = now + (m / WALK_SPEED_MPS).toInt()
+                if (m <= accessMax) access[s] = (m / WALK_SPEED_MPS).toInt()
             }
             toTree.distanceTo(n)?.let { d ->
                 val m = d + toGap + stopNodeGap[s]
-                if (m <= accessMax) targets[s] = (m / WALK_SPEED_MPS).toInt()
+                if (m <= accessMax) egress[s] = (m / WALK_SPEED_MPS).toInt()
             }
         }
 
@@ -146,20 +154,46 @@ class RoutePlanner(
             val m = d + fromGap + toGap
             if (m <= walkOnlyMax) {
                 val sec = (m / WALK_SPEED_MPS).toLong()
+                val leave = if (arriveBy) timeEpoch - sec else timeEpoch
                 journeys += PlannedJourney(
-                    listOf(JourneyLeg.Walk(departEpoch, departEpoch + sec, m.toInt(), fromTree.pathTo(toNode).orEmpty(), null, null)),
+                    listOf(JourneyLeg.Walk(leave, leave + sec, m.toInt(), fromTree.pathTo(toNode).orEmpty(), null, null)),
                     rides = 0,
                 )
             }
         }
 
-        if (sources.isNotEmpty() && targets.isNotEmpty()) {
+        if (access.isNotEmpty() && egress.isNotEmpty()) {
             val maxRides = if (options.lessTransfers) 3 else 5
-            for (j in raptor.route(sources, targets, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
-                journeys += toJourney(tt, j, fromTree, toTree, fromGap, toGap, departEpoch, stairs) ?: continue
+            if (!arriveBy) {
+                val sources = access.mapValues { (_, w) -> now + w }
+                for (j in raptor.route(sources, egress, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
+                    journeys += toJourney(tt, j, fromTree, toTree, fromGap, toGap, timeEpoch, stairs) ?: continue
+                }
+            } else {
+                // A ritroso: si "parte" dalla meta all'ora d'arrivo (tempo rovesciato) e si cerca la partenza.
+                val rev = tt.reversed()
+                val sources = egress.mapValues { (_, w) -> w - now }
+                for (j in Raptor(rev.table).route(sources, access, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
+                    journeys += toJourney(tt, rev.toForward(tt, j), fromTree, toTree, fromGap, toGap, Long.MIN_VALUE, stairs) ?: continue
+                }
             }
         }
         if (journeys.isEmpty()) return Result.NoRoute
+        if (arriveBy) {
+            // Si tengono i viaggi non peggiori di un altro per partenza (più tardi è meglio), mezzi e
+            // metri a piedi; ordinati per partenza, con gli stessi pesi per cambi e tratti a piedi.
+            val kept = journeys.filter { j ->
+                journeys.none { o ->
+                    o !== j && o.departure >= j.departure && o.rides <= j.rides && o.walkMeters <= j.walkMeters &&
+                        (o.departure > j.departure || o.rides < j.rides || o.walkMeters < j.walkMeters)
+                }
+            }
+            val transferCost = if (options.lessTransfers) 600 else 120
+            val walkWeight = if (options.lessWalking) 1.0 else 0.0
+            return Result.Journeys(
+                kept.sortedBy { j -> -j.departure + transferCost * (j.rides - 1).coerceAtLeast(0) + walkWeight * j.walkMeters / WALK_SPEED_MPS }
+            )
+        }
         // Si scartano i viaggi peggiori di un altro per arrivo, mezzi e metri a piedi insieme; gli
         // altri si ordinano per un "costo" che segue le preferenze: ogni cambio vale 2 minuti (10 con
         // "meno cambi"), con "meno tratti a piedi" ogni minuto a piedi conta il doppio.

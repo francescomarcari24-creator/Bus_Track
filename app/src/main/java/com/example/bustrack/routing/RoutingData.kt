@@ -258,8 +258,16 @@ object TimetableCache {
 
     fun save(context: Context, day: DayTimetable, dataKey: String) {
         val f = file(context, day.date, dataKey)
-        // Si tengono solo gli orari di oggi.
-        context.cacheDir.listFiles { x -> x.name.startsWith(PREFIX) && x.name != f.name }?.forEach { it.delete() }
+        // Si tengono gli orari di oggi e dei giorni futuri già preparati (al massimo 3 file): i giorni
+        // passati e le versioni vecchie dei dati si cancellano.
+        val today = LocalDate.now(java.time.ZoneId.of("Europe/Rome")).toString()
+        val suffix = f.name.substringAfter("$PREFIX${day.date}")
+        context.cacheDir.listFiles { x -> x.name.startsWith(PREFIX) && x.name != f.name }
+            ?.sortedByDescending { it.name }
+            ?.forEachIndexed { i, x ->
+                val date = x.name.removePrefix(PREFIX).take(10)
+                if (date < today || !x.name.endsWith(suffix) || i >= 2) x.delete()
+            }
         val tmp = File(f.path + ".tmp")
         runCatching {
             DataOutputStream(BufferedOutputStream(tmp.outputStream(), 1 shl 16)).use { write(it, day) }

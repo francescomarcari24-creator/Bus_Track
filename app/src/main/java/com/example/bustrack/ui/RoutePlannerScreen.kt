@@ -85,6 +85,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import com.example.bustrack.ui.theme.CardCorner
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -185,6 +187,8 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
     ) { }
     val options by nav.options.collectAsStateWithLifecycle()
     var optionsOpen by remember { mutableStateOf(false) }
+    val time by nav.time.collectAsStateWithLifecycle()
+    var timeOpen by remember { mutableStateOf(false) }
     val pick: (PlaceField, Place?) -> Unit = { field, place ->
         when {
             field == PlaceField.TO -> to = place?.name.orEmpty()
@@ -217,10 +221,23 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
                     StopNavigationPill(onClick = nav::stopNavigation)
                     Spacer(Modifier.width(12.dp))
                 }
-                RouteOptionsButton(
+                // Orario di partenza o di arrivo: a sinistra delle preferenze (non durante una navigazione).
+                if (active == null) {
+                    HeaderRoundButton(
+                        open = timeOpen,
+                        active = !time.isNow,
+                        icon = painterResource(com.example.bustrack.R.drawable.ic_schedule),
+                        description = "Orario di partenza o di arrivo",
+                        onClick = { focusManager.clearFocus(); optionsOpen = false; timeOpen = !timeOpen },
+                    )
+                    Spacer(Modifier.width(HeaderButtonGap))
+                }
+                HeaderRoundButton(
                     open = optionsOpen,
                     active = options != com.example.bustrack.routing.PlanOptions(),
-                    onClick = { focusManager.clearFocus(); optionsOpen = !optionsOpen },
+                    icon = rememberVectorPainter(TuneIcon),
+                    description = "Preferenze sul percorso",
+                    onClick = { focusManager.clearFocus(); timeOpen = false; optionsOpen = !optionsOpen },
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -257,6 +274,7 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
                         )
                     else -> CompositionLocalProvider(LocalRouteAlerts provides alerts) { PlanResults(
                         status = state.plan,
+                        time = time,
                         hasDestination = state.destination != null,
                         shortcuts = shortcuts,
                         onPickShortcut = { place -> pick(PlaceField.TO, place) },
@@ -314,19 +332,35 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
             onClear = nav.recents::clear,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = panelBottom - 4.dp),
         )
-        // Preferenze: nascono dal tasto in alto a destra (sopra a tutto il resto).
+        // Preferenze e orario: nascono dal loro tasto in alto a destra (sopra a tutto il resto).
         RouteOptionsPanel(
             open = optionsOpen,
             options = options,
             onChange = nav::setOptions,
             onClose = { optionsOpen = false },
         )
+        RouteTimePanel(
+            open = timeOpen,
+            time = time,
+            onApply = { nav.setTime(it); timeOpen = false },
+            onClose = { timeOpen = false },
+        )
     }
 }
 
-/** Tasto delle preferenze sul percorso (come quello delle impostazioni della Home). */
+/**
+ * Tasto tondo in alto a destra della scheda (come quello delle impostazioni della Home): preferenze
+ * sul percorso o orario. Aperto diventa una X; con una scelta attiva l'icona prende il colore del tema
+ * (come prima per le sole preferenze).
+ */
 @Composable
-private fun RouteOptionsButton(open: Boolean, active: Boolean, onClick: () -> Unit) {
+private fun HeaderRoundButton(
+    open: Boolean,
+    active: Boolean,
+    icon: androidx.compose.ui.graphics.painter.Painter,
+    description: String,
+    onClick: () -> Unit,
+) {
     Surface(
         onClick = onClick,
         modifier = Modifier.size(OptionsButtonSize),
@@ -336,29 +370,36 @@ private fun RouteOptionsButton(open: Boolean, active: Boolean, onClick: () -> Un
         tonalElevation = 3.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                if (open) Icons.Rounded.Close else TuneIcon,
-                contentDescription = if (open) "Chiudi le preferenze" else "Preferenze sul percorso",
-                // Con qualche preferenza attiva l'icona prende il colore del tema.
-                tint = if (active && !open) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (open) {
+                Icon(Icons.Rounded.Close, contentDescription = "Chiudi", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Icon(
+                    icon,
+                    contentDescription = description,
+                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
     }
 }
 
 private val OptionsButtonSize = 48.dp
+/** Spazio tra i tasti tondi in alto a destra. */
+private val HeaderButtonGap = 12.dp
 
 /**
- * Preferenze sul percorso, con la stessa animazione del campo della partenza: la forma nasce dal
- * tasto (tondo, in alto a destra), prima scende sotto di lui e poi si apre in larghezza e in altezza
- * fino a diventare il riquadro; chiudendo fa il contrario. Tocco fuori o gesto indietro: si chiude.
+ * Riquadro che nasce da un tasto tondo in alto a destra ([fromRight] = 0 il tasto più a destra, 1
+ * quello alla sua sinistra), con la stessa animazione del campo della partenza: la forma prima
+ * scende sotto il tasto e poi si apre in larghezza e in altezza fino a diventare il riquadro; chiudendo
+ * fa il contrario. Tocco fuori o gesto indietro: [onClose].
  */
 @Composable
-private fun RouteOptionsPanel(
+private fun HeaderPanel(
     open: Boolean,
-    options: com.example.bustrack.routing.PlanOptions,
-    onChange: (com.example.bustrack.routing.PlanOptions) -> Unit,
+    fromRight: Int,
     onClose: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     val drop = remember { Animatable(0f) }
     val grow = remember { Animatable(0f) }
@@ -378,6 +419,7 @@ private fun RouteOptionsPanel(
         val density = LocalDensity.current
         val fullW = constraints.maxWidth.toFloat()
         val buttonPx = with(density) { OptionsButtonSize.toPx() }
+        val buttonGapPx = with(density) { HeaderButtonGap.toPx() }
         val gapPx = with(density) { RowGap.toPx() }
         var contentH by remember { mutableStateOf(with(density) { 320.dp.toPx() }) }
         // Tocco fuori dal riquadro: si chiude.
@@ -392,7 +434,7 @@ private fun RouteOptionsPanel(
         val g = grow.value
         val w = lerp(buttonPx, fullW, g)
         val h = lerp(buttonPx, contentH, g)
-        val x = lerp(fullW - buttonPx, 0f, g)
+        val x = lerp(fullW - buttonPx - fromRight * (buttonPx + buttonGapPx), 0f, g)
         val y = lerp(0f, buttonPx + gapPx, d)
         val radius = with(density) { minOf(h / 2, 28.dp.toPx()).toDp() }
         val shape = RoundedCornerShape(radius)
@@ -415,29 +457,176 @@ private fun RouteOptionsPanel(
                     .onSizeChanged { contentH = it.height.toFloat() }
                     .graphicsLayer { alpha = contentAlpha }
                     .padding(vertical = 8.dp),
-            ) {
-                Text(
-                    "Preferenze sul percorso",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
-                )
-                OptionRow("Meno tratti a piedi", "Fermate più vicine e cambi a piedi brevi", options.lessWalking) {
-                    onChange(options.copy(lessWalking = it))
-                }
-                OptionRow("Meno cambi", "Preferisce i percorsi con meno mezzi", options.lessTransfers) {
-                    onChange(options.copy(lessTransfers = it))
-                }
-                OptionRow("Evita la metro", "Esclude le linee della metropolitana", options.noMetro) {
-                    onChange(options.copy(noMetro = it))
-                }
-                OptionRow("Evita il tram", "Esclude le linee del tram", options.noTram) {
-                    onChange(options.copy(noTram = it))
-                }
-                OptionRow("Evita le scale", "Tratti a piedi senza scalinate, quando possibile", options.avoidStairs) {
-                    onChange(options.copy(avoidStairs = it))
-                }
-            }
+                content = content,
+            )
         }
+    }
+}
+
+/** Preferenze sul percorso (dal tasto più a destra). */
+@Composable
+private fun RouteOptionsPanel(
+    open: Boolean,
+    options: com.example.bustrack.routing.PlanOptions,
+    onChange: (com.example.bustrack.routing.PlanOptions) -> Unit,
+    onClose: () -> Unit,
+) {
+    HeaderPanel(open = open, fromRight = 0, onClose = onClose) {
+        Text(
+            "Preferenze sul percorso",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+        )
+        OptionRow("Meno tratti a piedi", "Fermate più vicine e cambi a piedi brevi", options.lessWalking) {
+            onChange(options.copy(lessWalking = it))
+        }
+        OptionRow("Meno cambi", "Preferisce i percorsi con meno mezzi", options.lessTransfers) {
+            onChange(options.copy(lessTransfers = it))
+        }
+        OptionRow("Evita la metro", "Esclude le linee della metropolitana", options.noMetro) {
+            onChange(options.copy(noMetro = it))
+        }
+        OptionRow("Evita il tram", "Esclude le linee del tram", options.noTram) {
+            onChange(options.copy(noTram = it))
+        }
+        OptionRow("Evita i treni regionali", "Esclude i treni FL1–FL8", options.noTrains) {
+            onChange(options.copy(noTrains = it))
+        }
+        OptionRow("Evita le scale", "Tratti a piedi senza scalinate, quando possibile", options.avoidStairs) {
+            onChange(options.copy(avoidStairs = it))
+        }
+    }
+}
+
+/**
+ * Orario del viaggio (dal tasto a sinistra delle preferenze): adesso, in partenza a un'ora o in
+ * arrivo entro un'ora, con il giorno (oggi, domani o un altro dal calendario) e l'ora. Le scelte
+ * valgono toccando "Cerca"; chiudendo in altro modo restano quelle di prima.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun RouteTimePanel(
+    open: Boolean,
+    time: TimeChoice,
+    onApply: (TimeChoice) -> Unit,
+    onClose: () -> Unit,
+) {
+    val zone = remember { java.time.ZoneId.of("Europe/Rome") }
+    // Bozza: si riparte dalla scelta in uso a ogni apertura (adesso → ora attuale arrotondata).
+    var mode by remember { mutableStateOf(time.mode) }
+    var date by remember { mutableStateOf(java.time.LocalDate.now(zone)) }
+    val timeState = androidx.compose.material3.rememberTimePickerState(is24Hour = true)
+    var pickDate by remember { mutableStateOf(false) }
+    LaunchedEffect(open) {
+        if (!open) return@LaunchedEffect
+        mode = time.mode
+        val start = if (time.isNow) {
+            java.time.ZonedDateTime.now(zone).plusMinutes(15).let { it.withMinute(it.minute / 5 * 5) }
+        } else {
+            java.time.Instant.ofEpochSecond(time.epoch).atZone(zone)
+        }
+        date = start.toLocalDate()
+        timeState.hour = start.hour
+        timeState.minute = start.minute
+    }
+    HeaderPanel(open = open, fromRight = 1, onClose = onClose) {
+        Text(
+            "Quando vuoi viaggiare?",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+        )
+        val modes = TimeChoice.Mode.entries
+        PillSwitch(
+            labels = listOf("Adesso", "Parti alle", "Arriva entro"),
+            selected = modes.indexOf(mode),
+            onSelect = { mode = modes[it] },
+            position = rememberTabPosition(modes.indexOf(mode)),
+            screenPadding = 16.dp,
+        )
+        if (mode != TimeChoice.Mode.NOW) {
+            Spacer(Modifier.height(16.dp))
+            // Giorno: oggi, domani o un altro scelto dal calendario.
+            val today = java.time.LocalDate.now(zone)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) {
+                androidx.compose.material3.FilterChip(
+                    selected = date == today, onClick = { date = today }, label = { Text("Oggi") },
+                )
+                androidx.compose.material3.FilterChip(
+                    selected = date == today.plusDays(1), onClick = { date = today.plusDays(1) }, label = { Text("Domani") },
+                )
+                val other = date != today && date != today.plusDays(1)
+                androidx.compose.material3.FilterChip(
+                    selected = other,
+                    onClick = { pickDate = true },
+                    label = { Text(if (other) dayLabel(date, today) else "Altro giorno") },
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            androidx.compose.material3.TimeInput(
+                state = timeState,
+                modifier = Modifier.align(Alignment.CenterHorizontally),
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.End,
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        ) {
+            TextButton(onClick = onClose) { Text("Annulla") }
+            Spacer(Modifier.width(8.dp))
+            androidx.compose.material3.Button(onClick = {
+                val choice = if (mode == TimeChoice.Mode.NOW) TimeChoice() else TimeChoice(
+                    mode,
+                    date.atTime(timeState.hour, timeState.minute).atZone(zone).toEpochSecond(),
+                )
+                onApply(choice)
+            }) { Text("Cerca") }
+        }
+    }
+    if (pickDate) {
+        val today = java.time.LocalDate.now(zone)
+        val dateState = androidx.compose.material3.rememberDatePickerState(
+            initialSelectedDateMillis = date.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = object : androidx.compose.material3.SelectableDates {
+                // Da oggi in poi (gli orari dei giorni passati non servono).
+                override fun isSelectableDate(utcTimeMillis: Long) =
+                    !java.time.Instant.ofEpochMilli(utcTimeMillis).atZone(java.time.ZoneOffset.UTC).toLocalDate().isBefore(today)
+            },
+        )
+        androidx.compose.material3.DatePickerDialog(
+            onDismissRequest = { pickDate = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    dateState.selectedDateMillis?.let {
+                        date = java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                    }
+                    pickDate = false
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { pickDate = false }) { Text("Annulla") } },
+        ) { androidx.compose.material3.DatePicker(state = dateState) }
+    }
+}
+
+/** "oggi", "domani" o "sab 12/12". */
+private fun dayLabel(date: java.time.LocalDate, today: java.time.LocalDate): String = when (date) {
+    today -> "oggi"
+    today.plusDays(1) -> "domani"
+    else -> java.time.format.DateTimeFormatter.ofPattern("EEE d/M", java.util.Locale.ITALIAN).format(date)
+}
+
+/** Descrizione dell'orario scelto, es. "Arrivo entro le 08:30 di domani"; null se adesso. */
+private fun timeLabel(time: TimeChoice): String? {
+    if (time.isNow) return null
+    val zone = java.time.ZoneId.of("Europe/Rome")
+    val at = java.time.Instant.ofEpochSecond(time.epoch).atZone(zone)
+    val day = dayLabel(at.toLocalDate(), java.time.LocalDate.now(zone))
+    val whenText = "${hhmm(time.epoch)}" + if (day == "oggi") "" else " · $day"
+    return when (time.mode) {
+        TimeChoice.Mode.ARRIVE -> "Arrivo entro le $whenText"
+        else -> "Partenza dalle $whenText"
     }
 }
 
@@ -551,6 +740,7 @@ private fun SuggestionRow(icon: ImageVector, title: String, detail: String?, onC
 @Composable
 private fun PlanResults(
     status: PlanStatus,
+    time: TimeChoice,
     hasDestination: Boolean,
     shortcuts: List<Place>,
     onPickShortcut: (Place) -> Unit,
@@ -583,7 +773,7 @@ private fun PlanResults(
             else "Scrivi in basso dove vuoi andare: una fermata, un indirizzo o un luogo."
         )
         PlanStatus.Locating -> message("Cerco la tua posizione…", spinner = true)
-        PlanStatus.Preparing -> message("Preparo gli orari di oggi…", spinner = true)
+        PlanStatus.Preparing -> message(if (time.isNow) "Preparo gli orari di oggi…" else "Preparo gli orari del giorno scelto…", spinner = true)
         PlanStatus.Searching -> message("Cerco i percorsi…", spinner = true)
         is PlanStatus.Failed -> message(status.message, retry = hasDestination)
         is PlanStatus.Ready -> {
@@ -593,6 +783,14 @@ private fun PlanResults(
                     val j = status.journeys.firstOrNull()
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
                         Column(Modifier.weight(1f)) {
+                            // Orario scelto (se non "adesso"): con l'arrivo entro un'ora, a che ora uscire.
+                            timeLabel(time)?.let { label ->
+                                Text(
+                                    label + if (time.mode == TimeChoice.Mode.ARRIVE && j != null) ": esci alle ${hhmm(j.departure)}" else "",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             Text(
                                 j?.let { "Da ${it.origin.name} a ${it.destination.name}" }.orEmpty(),
                                 style = MaterialTheme.typography.labelLarge,
@@ -602,7 +800,11 @@ private fun PlanResults(
                             )
                             // Con i dati live gli orari tengono conto dei ritardi (in verde, come gli altri dati live).
                             Text(
-                                if (status.live) "Orari con i ritardi in tempo reale" else "Solo orari programmati: dati live non disponibili",
+                                when {
+                                    status.live -> "Orari con i ritardi in tempo reale"
+                                    !time.isNow -> "Orari programmati"
+                                    else -> "Solo orari programmati: dati live non disponibili"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (status.live) LiveTheme.colors.live else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -977,7 +1179,7 @@ private fun RideStep(
 ) {
     val liveColor = LiveTheme.colors.live
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        StepIcon(BusIcon, current = current)
+        StepIcon(if (com.example.bustrack.gtfs.isTrainRouteId(leg.routeId)) TrainIcon else BusIcon, current = current)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1088,9 +1290,9 @@ internal fun NavShortcutPills(places: List<Place>, onPick: (Place) -> Unit, modi
     }
 }
 
-/** Icona di un luogo: fermata, casa, lavoro o indirizzo. */
+/** Icona di un luogo: stazione FL, fermata, casa, lavoro o indirizzo. */
 private fun placeIcon(p: Place): ImageVector = when (p.kind) {
-    PlaceKind.STOP -> BusIcon
+    PlaceKind.STOP -> if (p.detail == com.example.bustrack.gtfs.TRAIN_STATION_LABEL) TrainIcon else BusIcon
     PlaceKind.HOME -> Icons.Rounded.Home
     PlaceKind.WORK -> WorkIcon
     else -> Icons.Rounded.Place
@@ -1128,7 +1330,12 @@ private fun relative(t: Long, now: Long): String {
         d < -60 -> "già passato"
         d <= 30 -> "ora"
         d < 3600 -> "tra ${(d + 59) / 60} min"
-        else -> "alle ${hhmm(t)}"
+        else -> {
+            // Altro giorno: anche il giorno ("domani alle 07:42").
+            val zone = java.time.ZoneId.of("Europe/Rome")
+            val day = dayLabel(java.time.Instant.ofEpochSecond(t).atZone(zone).toLocalDate(), java.time.LocalDate.now(zone))
+            (if (day == "oggi") "" else "$day ") + "alle ${hhmm(t)}"
+        }
     }
 }
 
@@ -1164,6 +1371,17 @@ internal val BusIcon: ImageVector by lazy {
             "1,-0.45 1,-1v-1.78c0.61,-0.55 1,-1.34 1,-2.22V6c0,-3.5 -3.58,-4 -8,-4s-8,0.5 -8,4v10zM7.5,17c-0.83,0 " +
             "-1.5,-0.67 -1.5,-1.5S6.67,14 7.5,14s1.5,0.67 1.5,1.5S8.33,17 7.5,17zM16.5,17c-0.83,0 -1.5,-0.67 -1.5,-1.5s0.67," +
             "-1.5 1.5,-1.5 1.5,0.67 1.5,1.5 -0.67,1.5 -1.5,1.5zM18,11H6V6h12v5z",
+    )
+}
+
+/** Treno (Material "Train", come res/drawable/ic_train.xml): treni FL e stazioni. */
+internal val TrainIcon: ImageVector by lazy {
+    materialIcon(
+        "Train",
+        "M12,2c-4,0 -8,0.5 -8,4v9.5C4,17.43 5.57,19 7.5,19L6,20.5v0.5h2.23l2,-2L14,19l2,2h2v-0.5L16.5,19c1.93,0 " +
+            "3.5,-1.57 3.5,-3.5L20,6c0,-3.5 -3.58,-4 -8,-4zM7.5,17c-0.83,0 -1.5,-0.67 -1.5,-1.5S6.67,14 7.5,14s1.5,0.67 " +
+            "1.5,1.5S8.33,17 7.5,17zM11,10L6,10L6,6h5v4zM16.5,17c-0.83,0 -1.5,-0.67 -1.5,-1.5s0.67,-1.5 1.5,-1.5 1.5,0.67 " +
+            "1.5,1.5 -0.67,1.5 -1.5,1.5zM18,10h-5L13,6h5v4z",
     )
 }
 

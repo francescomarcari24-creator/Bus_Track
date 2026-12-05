@@ -32,8 +32,15 @@ data class Stop(
 fun isTrainStationId(stopId: String): Boolean =
     stopId.length == 6 && stopId[0] == 'S' && (1 until 6).all { stopId[it].isDigit() }
 
+/** Etichetta delle stazioni FL al posto di "Palina N" (anche nel dettaglio dei luoghi del navigatore). */
+const val TRAIN_STATION_LABEL = "Stazione ferroviaria"
+
 fun stopKindLabel(stopId: String, code: String?): String =
-    if (isTrainStationId(stopId)) "Stazione ferroviaria" else "Palina ${code ?: stopId}"
+    if (isTrainStationId(stopId)) TRAIN_STATION_LABEL else "Palina ${code ?: stopId}"
+
+/** Linee dei treni regionali: "FL1"…"FL8" (vedi tools/build_trains_db.py). */
+fun isTrainRouteId(routeId: String): Boolean =
+    routeId.length == 3 && routeId.startsWith("FL") && routeId[2].isDigit()
 
 /** Numero del treno dall'id della corsa FL ("FS12601_2" → "12601"); null per le corse di Roma Mobilità. */
 fun trainNumberOf(tripId: String): String? =

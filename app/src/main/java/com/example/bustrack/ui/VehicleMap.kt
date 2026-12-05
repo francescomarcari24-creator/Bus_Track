@@ -114,6 +114,11 @@ private const val STOP_LABEL_LAYER = "stops-label"
 private const val STOPS_NEAR_SOURCE = "stops-near"
 private const val STOP_NEAR_LAYER = "stops-near-point"
 private const val STOP_NEAR_LABEL_LAYER = "stops-near-label"
+/** Stazioni FL: sorgente a parte, mai raggruppate, con l'icona del treno invece del pallino delle paline. */
+private const val STATIONS_SOURCE = "stations"
+private const val STATION_LAYER = "stations-icon"
+private const val STATION_LABEL_LAYER = "stations-label"
+private const val STATION_IMAGE = "station-icon"
 
 /** Navigazione in corso: tratti (a piedi tratteggiati, in mezzo pieni) e paline di salita/discesa. */
 private const val NAV_SOURCE = "nav-lines"
@@ -160,6 +165,7 @@ private const val PICK_LAYER = "picked-point-circle"
 private val VEHICLE_LAYERS = listOf(CIRCLE_LAYER, ARROW_LAYER, LABEL_LAYER)
 private val STOP_LAYERS = listOf(
     STOP_CLUSTER_LAYER, STOP_COUNT_LAYER, STOP_POINT_LAYER, STOP_LABEL_LAYER, STOP_NEAR_LAYER, STOP_NEAR_LABEL_LAYER,
+    STATION_LAYER, STATION_LABEL_LAYER,
 )
 
 /**
@@ -302,6 +308,7 @@ fun VehicleMap(
         map.setStyle(Style.Builder().fromUri(if (dark) STYLE_URL_DARK else STYLE_URL)) { loaded ->
             // Il tracciato sta sotto a tutto il resto (fermate e mezzi).
             addRouteLayers(loaded, stopColor, halo)
+            loaded.addImage(STATION_IMAGE, stationBitmap(context, stopColor, halo))
             addStopLayers(loaded, stopColor, onStopColor, nearColor, halo)
             addNavLayers(loaded, stopColor, if (dark) 0xFFC4C7C5.toInt() else 0xFF5F6368.toInt(), halo)
             loaded.addSource(GeoJsonSource(SOURCE_ID))
@@ -510,22 +517,30 @@ fun VehicleMap(
     LaunchedEffect(style, stops, visibleStopIds, showStops, nearStopIds) {
         val source = style?.getSourceAs<GeoJsonSource>(STOPS_SOURCE) ?: return@LaunchedEffect
         val nearSource = style?.getSourceAs<GeoJsonSource>(STOPS_NEAR_SOURCE) ?: return@LaunchedEffect
+        val stationSource = style?.getSourceAs<GeoJsonSource>(STATIONS_SOURCE) ?: return@LaunchedEffect
         if (!showStops) return@LaunchedEffect
-        // Le fermate vicine vanno nella loro sorgente (mai raggruppate), le altre in quella a gruppi.
-        val (near, others) = withContext(Dispatchers.Default) {
+        // Le stazioni FL nella loro sorgente (icona del treno), le fermate vicine nella loro (mai
+        // raggruppate), le altre in quella a gruppi.
+        val (stations, near, others) = withContext(Dispatchers.Default) {
             val feature = { s: Stop ->
                 Feature.fromGeometry(Point.fromLngLat(s.lon, s.lat)).apply {
                     addStringProperty("id", s.id)
                     addStringProperty("name", s.name)
                 }
             }
-            val (n, o) = stops.asSequence()
+            val (st, rest) = stops.asSequence()
                 .filter { visibleStopIds == null || it.id in visibleStopIds }
-                .partition { it.id in nearStopIds }
-            FeatureCollection.fromFeatures(n.map(feature)) to FeatureCollection.fromFeatures(o.map(feature))
+                .partition { it.isTrainStation }
+            val (n, o) = rest.partition { it.id in nearStopIds }
+            Triple(
+                FeatureCollection.fromFeatures(st.map(feature)),
+                FeatureCollection.fromFeatures(n.map(feature)),
+                FeatureCollection.fromFeatures(o.map(feature)),
+            )
         }
         source.setGeoJson(others)
         nearSource.setGeoJson(near)
+        stationSource.setGeoJson(stations)
     }
 
     // Ciclo di vita della mappa: segue quello dell'app, ma solo finché la scheda Mappa è sullo
@@ -877,6 +892,66 @@ private fun addStopLayers(style: Style, color: Int, onColor: Int, nearColor: Int
     )
     nearLabels.minZoom = 14f
     style.addLayer(nearLabels)
+
+    // Stazioni FL: icona quadrata col treno (le paline sono pallini), sopra a tutte le fermate.
+    style.addSource(GeoJsonSource(STATIONS_SOURCE))
+    style.addLayer(
+        SymbolLayer(STATION_LAYER, STATIONS_SOURCE).withProperties(
+            PropertyFactory.iconImage(STATION_IMAGE),
+            PropertyFactory.iconAllowOverlap(true),
+            PropertyFactory.iconIgnorePlacement(true),
+            PropertyFactory.iconSize(
+                Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(10, 0.6f), Expression.stop(14, 0.85f), Expression.stop(17, 1f),
+                )
+            ),
+            PropertyFactory.visibility(Property.NONE),
+        )
+    )
+    val stationLabels = SymbolLayer(STATION_LABEL_LAYER, STATIONS_SOURCE).withProperties(
+        PropertyFactory.textField(Expression.get("name")),
+        PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+        PropertyFactory.textSize(11f),
+        PropertyFactory.textOffset(arrayOf(0f, 1.4f)),
+        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+        PropertyFactory.textMaxWidth(8f),
+        PropertyFactory.textColor(color),
+        PropertyFactory.textHaloColor(white),
+        PropertyFactory.textHaloWidth(1.5f),
+        PropertyFactory.textAllowOverlap(false),
+        PropertyFactory.visibility(Property.NONE),
+    )
+    stationLabels.minZoom = 12f
+    style.addLayer(stationLabels)
+}
+
+/**
+ * Icona delle stazioni FL sulla mappa: quadrato arrotondato nel colore delle fermate, bordo come
+ * l'alone dei testi e il treno (res/drawable/ic_train.xml) in bianco.
+ */
+private fun stationBitmap(context: Context, fill: Int, border: Int): android.graphics.Bitmap {
+    val density = context.resources.displayMetrics.density
+    val size = (24 * density).toInt()
+    val bitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bitmap)
+    val stroke = 1.5f * density
+    val rect = RectF(stroke / 2, stroke / 2, size - stroke / 2, size - stroke / 2)
+    val radius = 6 * density
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    paint.style = android.graphics.Paint.Style.FILL
+    paint.color = fill
+    canvas.drawRoundRect(rect, radius, radius, paint)
+    paint.style = android.graphics.Paint.Style.STROKE
+    paint.strokeWidth = stroke
+    paint.color = border
+    canvas.drawRoundRect(rect, radius, radius, paint)
+    val glyph = androidx.core.content.ContextCompat.getDrawable(context, com.example.bustrack.R.drawable.ic_train)!!.mutate()
+    glyph.setTint(android.graphics.Color.WHITE)
+    val inset = (4 * density).toInt()
+    glyph.setBounds(inset, inset, size - inset, size - inset)
+    glyph.draw(canvas)
+    return bitmap
 }
 
 /** Punto scelto sulla mappa: indirizzo (cercato in sottofondo) e "Naviga qui". */
@@ -985,7 +1060,7 @@ private fun MapLibreMap.stopFeatureAt(latLng: LatLng): Feature? {
     val p = projection.toScreenLocation(latLng)
     val r = 28f
     return queryRenderedFeatures(
-        RectF(p.x - r, p.y - r, p.x + r, p.y + r), STOP_NEAR_LAYER, STOP_CLUSTER_LAYER, STOP_POINT_LAYER,
+        RectF(p.x - r, p.y - r, p.x + r, p.y + r), STATION_LAYER, STOP_NEAR_LAYER, STOP_CLUSTER_LAYER, STOP_POINT_LAYER,
     )
         .firstOrNull()
 }
