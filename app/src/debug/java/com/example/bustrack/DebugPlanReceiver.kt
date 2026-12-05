@@ -15,9 +15,18 @@ import java.time.ZoneId
  * `adb shell am broadcast -a com.example.bustrack.DEBUG_PLAN -p com.example.bustrack
  *   --ef fromLat 41.9010 --ef fromLon 12.5010 --ef toLat 41.9022 --ef toLon 12.4573`
  * Facoltativo `--el at <epoch secondi>`: partenza a quell'ora invece che adesso; con `--ez arriveBy true`
- * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL.
+ * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL. Per provare i dati live dei treni:
+ * `--es trainDelays 12345:20,12347:5` (numero del treno: minuti di ritardo), `--es cancelledTrains 12349`.
  */
 class DebugPlanReceiver : BroadcastReceiver() {
+    private fun trainLive(intent: Intent): com.example.bustrack.routing.LiveInfo? {
+        val delays = intent.getStringExtra("trainDelays").orEmpty().split(',').filter { ':' in it }
+            .associate { it.substringBefore(':').trim() to it.substringAfter(':').trim().toInt() * 60 }
+        val cancelled = intent.getStringExtra("cancelledTrains").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (delays.isEmpty() && cancelled.isEmpty()) return null
+        return com.example.bustrack.routing.LiveInfo(emptyMap(), emptySet(), delays, cancelled)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         val pending = goAsync()
         Thread {
@@ -36,7 +45,7 @@ class DebugPlanReceiver : BroadcastReceiver() {
                     intent.getFloatExtra("toLat", 0f).toDouble(), intent.getFloatExtra("toLon", 0f).toDouble(),
                     at,
                     com.example.bustrack.routing.PlanOptions(noTrains = intent.getBooleanExtra("noTrains", false)),
-                    null,
+                    trainLive(intent),
                     intent.getBooleanExtra("arriveBy", false),
                 )
                 val t3 = System.nanoTime()
@@ -48,7 +57,7 @@ class DebugPlanReceiver : BroadcastReceiver() {
                     for (leg in j.legs) when (leg) {
                         is JourneyLeg.Walk -> Log.i("BusTrack", "PLAN    a piedi ${leg.meters} m (${leg.steps.size} tratti) ${leg.fromStopId ?: "partenza"} -> ${leg.toStopId ?: "meta"}: " +
                             leg.steps.map { graph.names[graph.edgeName[it.edge]] }.filter { it.isNotEmpty() }.distinct().take(6).joinToString(" > "))
-                        is JourneyLeg.Ride -> Log.i("BusTrack", "PLAN    linea ${gtfs.route(leg.routeId)?.label} -> ${leg.headsign}: ${gtfs.stop(leg.fromStopId)?.name} ${hhmm.format(java.time.Instant.ofEpochSecond(leg.departure))} -> ${gtfs.stop(leg.toStopId)?.name} ${hhmm.format(java.time.Instant.ofEpochSecond(leg.arrival))} (${leg.stopCount} fermate)")
+                        is JourneyLeg.Ride -> Log.i("BusTrack", "PLAN    linea ${gtfs.route(leg.routeId)?.label} -> ${leg.headsign}: ${gtfs.stop(leg.fromStopId)?.name} ${hhmm.format(java.time.Instant.ofEpochSecond(leg.departure))} -> ${gtfs.stop(leg.toStopId)?.name} ${hhmm.format(java.time.Instant.ofEpochSecond(leg.arrival))} (${leg.stopCount} fermate, corsa ${leg.tripId})")
                     }
                 }
             } catch (e: Exception) {

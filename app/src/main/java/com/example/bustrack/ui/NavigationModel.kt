@@ -373,9 +373,26 @@ class NavigationModel(
         val liveJob = if (useLive) scope.async { withTimeoutOrNull(8_000) { runCatching { repo.tripUpdates() }.getOrNull() } } else null
         val planner = RoutingEngine.prepare(app, date)
         onSearching()
-        val live = liveJob?.await()?.let { snapshot -> liveInfo(snapshot.items, now) }
-        val result = withContext(Dispatchers.Default) {
-            planner.plan(origin.lat, origin.lon, dest.lat, dest.lon, at, options.value, live, arriveBy)
+        var live = liveJob?.await()?.let { snapshot -> liveInfo(snapshot.items, now) }
+        suspend fun plan(l: com.example.bustrack.routing.LiveInfo?) = withContext(Dispatchers.Default) {
+            planner.plan(origin.lat, origin.lon, dest.lat, dest.lon, at, options.value, l, arriveBy)
+        }
+        var result = plan(live)
+        // Ritardi dei treni (ViaggiaTreno): solo per le stazioni dove si sale sui treni proposti. Un
+        // ritardo può solo peggiorare un treno, quindi un percorso senza treni resta valido; col
+        // ricalcolo può comparire un treno da un'altra stazione: si controlla anche quella (max 2 giri).
+        if (useLive) {
+            val trains = TrainLive()
+            for (round in 0 until 2) {
+                val boardings = (result as? RoutePlanner.Result.Journeys)?.journeys.orEmpty()
+                    .flatMap { it.legs }.filterIsInstance<JourneyLeg.Ride>()
+                    .filter { com.example.bustrack.gtfs.trainNumberOf(it.tripId) != null }
+                    .map { it.fromStopId to it.departure }
+                if (!trains.fetch(boardings)) break
+                live = (live ?: com.example.bustrack.routing.LiveInfo(emptyMap(), emptySet()))
+                    .withTrains(trains.delays, trains.cancelled)
+                result = plan(live)
+            }
         }
         val whenText = when (time.mode) {
             TimeChoice.Mode.NOW -> "in partenza adesso"
@@ -391,6 +408,44 @@ class NavigationModel(
             is RoutePlanner.Result.Journeys ->
                 PlanStatus.Ready(withContext(Dispatchers.IO) { result.journeys.map { toView(it, origin, dest) } }, live = live != null)
         }
+    }
+
+    /**
+     * Ritardi e soppressioni dei treni da ViaggiaTreno, raccolti dai tabelloni delle partenze delle
+     * stazioni di salita (ogni stazione una volta sola, al massimo [MAX_STATIONS] per giro).
+     */
+    private class TrainLive {
+        val delays = HashMap<String, Int>()
+        val cancelled = HashSet<String>()
+        private val asked = HashSet<String>()
+
+        /** Scarica i tabelloni di [boardings] (stazione, orario di salita) non ancora visti; true se è cambiato qualcosa. */
+        suspend fun fetch(boardings: List<Pair<String, Long>>): Boolean {
+            val todo = boardings.filter { it.first !in asked }.distinctBy { it.first }.take(MAX_STATIONS)
+            if (todo.isEmpty()) return false
+            asked += todo.map { it.first }
+            val boards = withTimeoutOrNull(6_000) {
+                kotlinx.coroutines.coroutineScope {
+                    todo.map { (station, dep) ->
+                        async(Dispatchers.IO) {
+                            runCatching { com.example.bustrack.gtfs.ViaggiaTreno.departures(station, dep - 30 * 60) }
+                                .onFailure { Log.w(TAG, "ViaggiaTreno non disponibile per $station: ${it.message}") }
+                                .getOrDefault(emptyList())
+                        }
+                    }.map { it.await() }
+                }
+            } ?: return false
+            var changed = false
+            for (d in boards.flatten()) {
+                if (d.cancelled && cancelled.add(d.trainNumber)) changed = true
+                val sec = (d.delayMinutes ?: continue) * 60
+                if (delays.put(d.trainNumber, sec) != sec && sec != 0) changed = true
+            }
+            Log.d(TAG, "Ritardi dei treni: ${delays.count { it.value != 0 }} in ritardo, ${cancelled.size} soppressi")
+            return changed
+        }
+
+        companion object { const val MAX_STATIONS = 3 }
     }
 
     /**
@@ -518,19 +573,49 @@ class NavigationModel(
         val journey = _state.value.active ?: return null
         val rides = journey.legs.filterIsInstance<LegView.Ride>()
         if (rides.isEmpty()) return null
-        val snapshot = runCatching { repo.tripUpdates() }.getOrNull() ?: return null
+        val snapshot = runCatching { repo.tripUpdates() }.getOrNull()
+        val trainTimes = trainRideTimes(rides)
+        if (snapshot == null && trainTimes.isEmpty()) return null
         val wanted = rides.flatMap { listOf("${it.tripId}|${it.from.id}", "${it.tripId}|${it.to.id}") }.toSet()
-        val live = snapshot.items.asSequence()
+        val live = snapshot?.items.orEmpty().asSequence()
             .map { "${it.tripId}|${it.stopId}" to it.time }
             .filter { it.first in wanted }
-            .toMap()
+            .toMap() + trainTimes
         val trips = rides.mapTo(HashSet()) { it.tripId }
         val vehicleAt = runCatching { repo.vehiclePositions() }.getOrNull()?.items.orEmpty()
             .filter { it.tripId in trips }
             .mapNotNull { v -> v.currentStopName?.let { v.tripId!! to it } }
             .toMap()
         _state.update { if (it.active === journey) it.copy(live = live, vehicleAt = vehicleAt) else it }
-        return snapshot.feedTimestamp
+        return snapshot?.feedTimestamp
+    }
+
+    /** Ultimi orari dei treni: per quali corse, quando (ms), orari. */
+    private var trainTimesCache: Triple<List<String>, Long, Map<String, Long>>? = null
+
+    /**
+     * Orari live di salita e discesa dei tratti in treno: orario programmato + ritardo attuale del
+     * treno nel tabellone di ViaggiaTreno della stazione di salita (al massimo ogni minuto).
+     */
+    private suspend fun trainRideTimes(rides: List<LegView.Ride>): Map<String, Long> {
+        val trains = rides.mapNotNull { r -> com.example.bustrack.gtfs.trainNumberOf(r.tripId)?.let { r to it } }
+        if (trains.isEmpty()) return emptyMap()
+        val nowMs = System.currentTimeMillis()
+        val key = trains.map { it.first.tripId }
+        trainTimesCache?.let { (k, at, times) -> if (k == key && nowMs - at < TransitViewModel.TRAIN_REFRESH_MS) return times }
+        val times = HashMap<String, Long>()
+        for ((ride, number) in trains) {
+            val board = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(8_000) {
+                    runCatching { com.example.bustrack.gtfs.ViaggiaTreno.departures(ride.from.id, ride.departure - 30 * 60) }.getOrNull()
+                }
+            } ?: continue
+            val delay = board.firstOrNull { it.trainNumber == number }?.delayMinutes ?: continue
+            times["${ride.tripId}|${ride.from.id}"] = ride.departure + delay * 60L
+            times["${ride.tripId}|${ride.to.id}"] = ride.arrival + delay * 60L
+        }
+        trainTimesCache = Triple(key, nowMs, times)
+        return times
     }
 
     // ---- Conversione dei percorsi per la UI ----

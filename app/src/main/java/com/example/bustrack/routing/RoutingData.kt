@@ -43,6 +43,30 @@ const val EXTRA_SNAP_M = 400.0
 /** Cambi a piedi tra una stazione FL e le fermate vicine: fino a questa distanza (come nel grafo). */
 const val EXTRA_FOOT_MAX_M = 500.0
 
+/**
+ * Accesso di una stazione FL in più rispetto al punto delle sue coordinate (di solito l'ingresso
+ * principale): [innerMeters] = percorso dentro la stazione (sottopassaggi) da qui ai binari.
+ */
+class StationEntrance(val lat: Double, val lon: Double, val innerMeters: Double)
+
+/** Accessi in più delle stazioni FL, per id della stazione. */
+val STATION_ENTRANCES: Map<String, List<StationEntrance>> = mapOf(
+    // Roma Ostiense: il sottopassaggio con i tapis roulant porta dai binari alla metro Piramide
+    // (dall'ingresso di piazzale dei Partigiani, in superficie, sono quasi 600 m).
+    "S08406" to listOf(StationEntrance(41.875651, 12.481967, 250.0)),
+)
+
+/** Accessi in più agganciati al grafo: indice della stazione → (incrocio, metri dall'incrocio ai binari). */
+fun stationEntranceNodes(graph: WalkGraph, stopIndex: Map<String, Int>): Map<Int, List<Pair<Int, Double>>> =
+    STATION_ENTRANCES.entries.mapNotNull { (id, list) ->
+        val i = stopIndex[id] ?: return@mapNotNull null
+        i to list.mapNotNull { e ->
+            graph.nearestNode(e.lat, e.lon, EXTRA_SNAP_M)?.let { n ->
+                n to e.innerMeters + distanceMeters(e.lat, e.lon, graph.nodeLat[n], graph.nodeLon[n])
+            }
+        }
+    }.toMap()
+
 /** Dati di una corsa per mostrarla (riferita da [Timetable.tripRef]). */
 data class TripInfo(val tripId: String, val routeId: String, val headsign: String?, val serviceId: String? = null)
 
@@ -212,11 +236,17 @@ object TimetableLoader {
             extra += i to (n to g)
             atNode.getOrPut(n) { ArrayList(2) } += i to g
         }
-        val added = HashSet<Long>()
+        // Gli altri accessi delle stazioni (es. Ostiense dalla metro Piramide) come punti in più.
+        for ((i, list) in stationEntranceNodes(graph, stopIndex)) for ((n, g) in list) {
+            extra += i to (n to g)
+            atNode.getOrPut(n) { ArrayList(2) } += i to g
+        }
+        // Per ogni coppia la via più corta (con più accessi una stazione si raggiunge da più punti).
+        val best = LinkedHashMap<Long, Double>()
         fun add(from: Int, to: Int, meters: Double) {
-            if (from == to || !added.add((from.toLong() shl 32) or to.toLong())) return
-            val sec = (meters / WALK_SPEED_MPS).toInt()
-            footLists[from] += Triple(to, sec, sec)
+            if (from == to) return
+            val k = (from.toLong() shl 32) or to.toLong()
+            if (meters < (best[k] ?: Double.MAX_VALUE)) best[k] = meters
         }
         for ((s, nodeGap) in extra) {
             val (n, g) = nodeGap
@@ -227,7 +257,11 @@ object TimetableLoader {
                 }
             }
         }
-        if (extra.isNotEmpty()) Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, cambi a piedi aggiunti: ${added.size}")
+        for ((k, meters) in best) {
+            val sec = (meters / WALK_SPEED_MPS).toInt()
+            footLists[(k shr 32).toInt()] += Triple(k.toInt(), sec, sec)
+        }
+        if (extra.isNotEmpty()) Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, cambi a piedi aggiunti: ${best.size}")
     }
 
     internal fun indexOf(stopIds: Array<String>): Map<String, Int> =
@@ -240,8 +274,8 @@ object TimetableLoader {
  * Il nome del file contiene giorno e versione dei dati (GTFS e grafo): se cambiano si ricostruisce.
  */
 object TimetableCache {
-    // 4: cambi a piedi anche per le stazioni FL.
-    private const val FORMAT = 4
+    // 4: cambi a piedi anche per le stazioni FL. 5: anche dagli altri accessi delle stazioni.
+    private const val FORMAT = 5
     private const val PREFIX = "timetable-"
 
     private fun file(context: Context, date: LocalDate, dataKey: String) =

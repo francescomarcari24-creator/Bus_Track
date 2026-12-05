@@ -50,7 +50,8 @@ object RoutingEngine {
                 while (c.moveToNext()) day.stopIndex[c.getString(0)]?.let { i -> lat[i] = c.getDouble(1); lon[i] = c.getDouble(2) }
             }
             val (node, gap) = stopNodes(w, day, lat, lon)
-            RoutePlanner(w.graph, day, lat, lon, today.atStartOfDay(rome).toEpochSecond(), node, gap).also {
+            val entrances = stationEntranceNodes(w.graph, day.stopIndex)
+            RoutePlanner(w.graph, day, lat, lon, today.atStartOfDay(rome).toEpochSecond(), node, gap, entrances).also {
                 // Si tengono in memoria al massimo due giorni (oggi e quello scelto), più vecchi fuori.
                 planners[key] = it
                 while (planners.size > 2) planners.remove(planners.keys.first())

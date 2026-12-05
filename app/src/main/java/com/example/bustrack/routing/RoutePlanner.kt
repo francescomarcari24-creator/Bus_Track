@@ -48,9 +48,17 @@ data class PlanOptions(
 
 /**
  * Dati live per il calcolo: ritardo attuale delle corse tracciate (trip_id → secondi) e trip_id di
- * tutte le corse presenti nel feed (per riconoscere le corse fantasma).
+ * tutte le corse presenti nel feed (per riconoscere le corse fantasma); per i treni FL, da
+ * ViaggiaTreno, ritardo per numero del treno (secondi) e treni soppressi.
  */
-class LiveInfo(val delays: Map<String, Int>, val liveTripIds: Set<String>)
+class LiveInfo(
+    val delays: Map<String, Int>,
+    val liveTripIds: Set<String>,
+    val trainDelays: Map<String, Int> = emptyMap(),
+    val cancelledTrains: Set<String> = emptySet(),
+) {
+    fun withTrains(delays: Map<String, Int>, cancelled: Set<String>) = LiveInfo(this.delays, liveTripIds, delays, cancelled)
+}
 
 data class PlannedJourney(val legs: List<JourneyLeg>, val rides: Int) {
     val departure: Long get() = legs.first().departure
@@ -72,6 +80,8 @@ class RoutePlanner(
     /** Incrocio più vicino a ogni fermata (-1 se nessuno) e distanza, pre-calcolati nel grafo. */
     private val stopNode: IntArray,
     private val stopNodeGap: DoubleArray,
+    /** Accessi in più delle stazioni (vedi STATION_ENTRANCES): indice → (incrocio, metri ai binari). */
+    private val extraNodes: Map<Int, List<Pair<Int, Double>>> = emptyMap(),
 ) {
     companion object {
         /** Distanza massima a piedi verso le prime fermate e dalle ultime alla meta (~16 minuti). */
@@ -136,14 +146,13 @@ class RoutePlanner(
         val access = HashMap<Int, Int>()
         val egress = HashMap<Int, Int>()
         for (s in stopNode.indices) {
-            val n = stopNode[s]
-            if (n < 0) continue
-            fromTree.distanceTo(n)?.let { d ->
-                val m = d + fromGap + stopNodeGap[s]
+            if (stopNode[s] < 0 && s !in extraNodes) continue
+            fromTree.nearest(s)?.let { (_, d) ->
+                val m = d + fromGap
                 if (m <= accessMax) access[s] = (m / WALK_SPEED_MPS).toInt()
             }
-            toTree.distanceTo(n)?.let { d ->
-                val m = d + toGap + stopNodeGap[s]
+            toTree.nearest(s)?.let { (_, d) ->
+                val m = d + toGap
                 if (m <= accessMax) egress[s] = (m / WALK_SPEED_MPS).toInt()
             }
         }
@@ -215,11 +224,21 @@ class RoutePlanner(
      * - ritardi: ogni corsa tracciata parte spostata del suo ritardo attuale;
      * - corse fantasma: per le linee con corse nel feed si tengono solo le corse dei gruppi di
      *   servizio effettivamente in servizio (come negli arrivi, vedi dropUntrackedSchedules), ma
-     *   solo vicino all'ora della partenza: più in là il servizio può cambiare.
+     *   solo vicino all'ora della partenza: più in là il servizio può cambiare;
+     * - treni FL: ritardo e soppressione per numero del treno (un numero vale una sola corsa al
+     *   giorno; si guardano solo le corse vicine ad adesso).
      */
     private fun adjustedTimetable(base: Timetable, live: LiveInfo, now: Int): Timetable {
         val delays = HashMap<Int, Int>()
         for ((tripId, d) in live.delays) day.tripIndex[tripId]?.let { delays[it] = d }
+        val cancelled = HashSet<Int>()
+        if (live.trainDelays.isNotEmpty() || live.cancelledTrains.isNotEmpty()) {
+            for (i in day.trips.indices) {
+                val n = com.example.bustrack.gtfs.trainNumberOf(day.trips[i].tripId) ?: continue
+                live.trainDelays[n]?.let { delays[i] = it }
+                if (n in live.cancelledTrains) cancelled += i
+            }
+        }
         val groups = HashMap<String, MutableSet<String>>()
         for (tripId in live.liveTripIds) {
             val t = day.trips[day.tripIndex[tripId] ?: continue]
@@ -229,12 +248,29 @@ class RoutePlanner(
         return base.adjusted(
             delay = { delays[it] ?: 0 },
             keep = { ref, start ->
+                if (ref in cancelled && start in now - 3 * 3600..now + 4 * 3600) return@adjusted false
                 val t = day.trips[ref]
                 val g = groups[t.routeId]
                 g.isNullOrEmpty() || t.serviceId == null || start < now - 3 * 3600 || start > now + 2 * 3600 ||
                     com.example.bustrack.gtfs.serviceGroup(t.serviceId) in g
             },
         )
+    }
+
+    /** Punti di aggancio della fermata al grafo: incrocio e metri fino alla fermata (più d'uno per le stazioni con altri accessi). */
+    private fun nodesOf(s: Int): List<Pair<Int, Double>> {
+        val main = if (stopNode[s] >= 0) listOf(stopNode[s] to stopNodeGap[s]) else emptyList()
+        return extraNodes[s]?.let { main + it } ?: main
+    }
+
+    /** Accesso della fermata [s] più vicino all'origine dell'albero: (incrocio, metri fino alla fermata). */
+    private fun WalkTree.nearest(s: Int): Pair<Int, Double>? {
+        // Caso comune (una sola fermata, un solo aggancio) senza liste: gira su tutte le fermate a ogni calcolo.
+        if (s !in extraNodes) {
+            val n = stopNode[s]
+            return if (n < 0) null else distanceTo(n)?.let { n to it + stopNodeGap[s] }
+        }
+        return nodesOf(s).mapNotNull { (n, g) -> distanceTo(n)?.let { n to it + g } }.minByOrNull { it.second }
     }
 
     private fun toJourney(
@@ -252,8 +288,9 @@ class RoutePlanner(
         val firstRide = j.legs.firstOrNull { it is RaptorLeg.Ride } as RaptorLeg.Ride? ?: return null
 
         // A piedi dalla partenza alla prima palina: si parte giusto in tempo per la prima corsa.
-        val accessPath = fromTree.pathTo(stopNode[j.firstStop]).orEmpty()
-        val accessM = (fromTree.distanceTo(stopNode[j.firstStop]) ?: 0.0) + fromGap + stopNodeGap[j.firstStop]
+        val (accessNode, accessD) = fromTree.nearest(j.firstStop) ?: (stopNode[j.firstStop] to stopNodeGap[j.firstStop])
+        val accessPath = fromTree.pathTo(accessNode).orEmpty()
+        val accessM = accessD + fromGap
         val accessSec = (accessM / WALK_SPEED_MPS).toLong()
         val firstDep = dayStartEpoch + firstRide.departure
         val leave = maxOf(departEpoch, firstDep - accessSec)
@@ -280,9 +317,12 @@ class RoutePlanner(
                 }
                 is RaptorLeg.Transfer -> {
                     val start = legs.last().arrival
-                    val a = stopNode[leg.fromStop]
-                    val b = stopNode[leg.toStop]
-                    val path = if (a >= 0 && b >= 0) graph.shortestFrom(a, 800.0, stairs).pathTo(b).orEmpty() else emptyList()
+                    // Tra gli accessi delle due fermate, la coppia più vicina.
+                    val path = nodesOf(leg.fromStop).mapNotNull { (a, ga) ->
+                        val tree = graph.shortestFrom(a, 800.0, stairs)
+                        nodesOf(leg.toStop).mapNotNull { (b, gb) -> tree.distanceTo(b)?.let { d -> (d + ga + gb) to { tree.pathTo(b).orEmpty() } } }
+                            .minByOrNull { it.first }
+                    }.minByOrNull { it.first }?.second?.invoke().orEmpty()
                     legs += JourneyLeg.Walk(
                         start, start + leg.seconds, (leg.seconds * WALK_SPEED_MPS).toInt(), path,
                         day.stopIds[leg.fromStop], day.stopIds[leg.toStop],
@@ -292,9 +332,9 @@ class RoutePlanner(
         }
 
         // Dall'ultima palina alla meta (l'albero parte dalla meta: il percorso va rovesciato).
-        val egressNode = stopNode[j.lastStop]
+        val (egressNode, egressD) = toTree.nearest(j.lastStop) ?: (stopNode[j.lastStop] to stopNodeGap[j.lastStop])
         val egressPath = toTree.pathTo(egressNode).orEmpty().reversed().map { WalkStep(it.edge, it.toNode, it.fromNode) }
-        val egressM = (toTree.distanceTo(egressNode) ?: 0.0) + toGap + stopNodeGap[j.lastStop]
+        val egressM = egressD + toGap
         val start = legs.last().arrival
         legs += JourneyLeg.Walk(start, start + (egressM / WALK_SPEED_MPS).toLong(), egressM.toInt(), egressPath, day.stopIds[j.lastStop], null)
         return PlannedJourney(legs, j.rides)
