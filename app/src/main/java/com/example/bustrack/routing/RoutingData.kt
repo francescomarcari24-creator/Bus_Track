@@ -17,9 +17,10 @@ private const val TAG = "BusTrack"
 /**
  * Incrocio della rete più vicino a ogni fermata, negli indici di [day] (-1 se nessuno), e distanza.
  * Le fermate che il grafo pedonale non conosce (le stazioni FL, aggiunte dopo il grafo) si agganciano
- * al volo all'incrocio più vicino entro [EXTRA_SNAP_M], con le coordinate [lat]/[lon].
+ * al volo all'incrocio più vicino entro [EXTRA_SNAP_M], con le coordinate [lat]/[lon]. Quelle di
+ * [replaced] (metro con ingressi noti) restano a -1: si raggiungono solo dai loro ingressi.
  */
-fun stopNodes(walk: WalkData, day: DayTimetable, lat: DoubleArray, lon: DoubleArray): Pair<IntArray, DoubleArray> {
+fun stopNodes(walk: WalkData, day: DayTimetable, lat: DoubleArray, lon: DoubleArray, replaced: Set<Int> = emptySet()): Pair<IntArray, DoubleArray> {
     val node = IntArray(day.stopIds.size) { -1 }
     val gap = DoubleArray(day.stopIds.size)
     val known = BooleanArray(day.stopIds.size)
@@ -29,6 +30,7 @@ fun stopNodes(walk: WalkData, day: DayTimetable, lat: DoubleArray, lon: DoubleAr
         gap[i] = walk.stopGap[k].toDouble()
         known[i] = true
     }
+    for (i in replaced) { node[i] = -1; gap[i] = 0.0; known[i] = true }
     for (i in node.indices) {
         if (known[i]) continue
         val n = walk.graph.nearestNode(lat[i], lon[i], EXTRA_SNAP_M) ?: continue
@@ -43,29 +45,6 @@ const val EXTRA_SNAP_M = 400.0
 /** Cambi a piedi tra una stazione FL e le fermate vicine: fino a questa distanza (come nel grafo). */
 const val EXTRA_FOOT_MAX_M = 500.0
 
-/**
- * Accesso di una stazione FL in più rispetto al punto delle sue coordinate (di solito l'ingresso
- * principale): [innerMeters] = percorso dentro la stazione (sottopassaggi) da qui ai binari.
- */
-class StationEntrance(val lat: Double, val lon: Double, val innerMeters: Double)
-
-/** Accessi in più delle stazioni FL, per id della stazione. */
-val STATION_ENTRANCES: Map<String, List<StationEntrance>> = mapOf(
-    // Roma Ostiense: il sottopassaggio con i tapis roulant porta dai binari alla metro Piramide
-    // (dall'ingresso di piazzale dei Partigiani, in superficie, sono quasi 600 m).
-    "S08406" to listOf(StationEntrance(41.875651, 12.481967, 250.0)),
-)
-
-/** Accessi in più agganciati al grafo: indice della stazione → (incrocio, metri dall'incrocio ai binari). */
-fun stationEntranceNodes(graph: WalkGraph, stopIndex: Map<String, Int>): Map<Int, List<Pair<Int, Double>>> =
-    STATION_ENTRANCES.entries.mapNotNull { (id, list) ->
-        val i = stopIndex[id] ?: return@mapNotNull null
-        i to list.mapNotNull { e ->
-            graph.nearestNode(e.lat, e.lon, EXTRA_SNAP_M)?.let { n ->
-                n to e.innerMeters + distanceMeters(e.lat, e.lon, graph.nodeLat[n], graph.nodeLon[n])
-            }
-        }
-    }.toMap()
 
 /** Dati di una corsa per mostrarla (riferita da [Timetable.tripRef]). */
 data class TripInfo(val tripId: String, val routeId: String, val headsign: String?, val serviceId: String? = null)
@@ -90,7 +69,7 @@ class DayTimetable(
 
 /** Costruisce gli orari del giorno dal database GTFS e i cambi a piedi dal grafo pedonale. */
 object TimetableLoader {
-    fun load(gtfs: SQLiteDatabase, walk: WalkData, date: LocalDate): DayTimetable {
+    fun load(gtfs: SQLiteDatabase, walk: WalkData, date: LocalDate, entrances: StationEntrances): DayTimetable {
         val started = System.nanoTime()
         val stopLat = ArrayList<Double>()
         val stopLon = ArrayList<Double>()
@@ -175,13 +154,18 @@ object TimetableLoader {
 
         // Cambi a piedi reali dal grafo pedonale.
         // (per ogni cambio: fermata d'arrivo, secondi, secondi evitando le scale)
+        // Le fermate raggiungibili solo dagli ingressi (metro) perdono i cambi precalcolati dal loro
+        // punto nel grafo: si ricalcolano dagli ingressi in addExtraFootpaths.
+        val entranceNodes = entrances.nodes(walk.graph, stopIndex)
+        val replaced = entrances.replaced(entranceNodes, stopIds)
         val footLists = Array(stopIds.size) { ArrayList<Triple<Int, Int, Int>>(4) }
         for (k in walk.footFrom.indices) {
             val f = stopIndex[walk.stopIds[walk.footFrom[k]]] ?: continue
             val t = stopIndex[walk.stopIds[walk.footTo[k]]] ?: continue
+            if (f in replaced || t in replaced) continue
             footLists[f] += Triple(t, (walk.footMeters[k] / WALK_SPEED_MPS).toInt(), (walk.footMetersFlat[k] / WALK_SPEED_MPS).toInt())
         }
-        addExtraFootpaths(walk, stopIds, stopIndex, stopLat.toDoubleArray(), stopLon.toDoubleArray(), footLists)
+        addExtraFootpaths(walk, stopIds, stopIndex, stopLat.toDoubleArray(), stopLon.toDoubleArray(), footLists, entranceNodes, replaced)
         val footStart = IntArray(stopIds.size + 1)
         for (s in stopIds.indices) footStart[s + 1] = footStart[s] + footLists[s].size
         val footTo = IntArray(footStart.last())
@@ -206,9 +190,10 @@ object TimetableLoader {
     }
 
     /**
-     * Cambi a piedi delle fermate assenti dal grafo pedonale precalcolato (le stazioni FL): dalla
-     * stazione, lungo le strade, verso le fermate (e stazioni) entro [EXTRA_FOOT_MAX_M], in entrambi i
-     * versi. Senza informazioni sulle scale: la durata "senza scale" è la stessa.
+     * Cambi a piedi delle fermate assenti dal grafo pedonale precalcolato (le stazioni FL) e di quelle
+     * con ingressi (metro e FL, vedi [StationEntrances]): da ogni loro punto d'accesso, lungo le
+     * strade, verso le fermate (e stazioni) entro [EXTRA_FOOT_MAX_M], in entrambi i versi; per ogni
+     * coppia la via più corta. Senza informazioni sulle scale: la durata "senza scale" è la stessa.
      */
     private fun addExtraFootpaths(
         walk: WalkData,
@@ -217,13 +202,17 @@ object TimetableLoader {
         lat: DoubleArray,
         lon: DoubleArray,
         footLists: Array<ArrayList<Triple<Int, Int, Int>>>,
+        entranceNodes: Map<Int, List<Pair<Int, Double>>>,
+        replaced: Set<Int>,
     ) {
         val graph = walk.graph
         val known = BooleanArray(stopIds.size)
+        for (i in replaced) known[i] = true
         // Incrocio → fermate agganciate lì (indice negli orari, distanza dall'incrocio).
         val atNode = HashMap<Int, MutableList<Pair<Int, Double>>>()
         walk.stopIds.forEachIndexed { k, id ->
             val i = stopIndex[id] ?: return@forEachIndexed
+            if (i in replaced) return@forEachIndexed
             known[i] = true
             val n = walk.stopNode[k]
             if (n >= 0) atNode.getOrPut(n) { ArrayList(2) } += i to walk.stopGap[k].toDouble()
@@ -236,8 +225,8 @@ object TimetableLoader {
             extra += i to (n to g)
             atNode.getOrPut(n) { ArrayList(2) } += i to g
         }
-        // Gli altri accessi delle stazioni (es. Ostiense dalla metro Piramide) come punti in più.
-        for ((i, list) in stationEntranceNodes(graph, stopIndex)) for ((n, g) in list) {
+        // Gli ingressi delle stazioni (metro e FL) come punti in più.
+        for ((i, list) in entranceNodes) for ((n, g) in list) {
             extra += i to (n to g)
             atNode.getOrPut(n) { ArrayList(2) } += i to g
         }
@@ -275,7 +264,8 @@ object TimetableLoader {
  */
 object TimetableCache {
     // 4: cambi a piedi anche per le stazioni FL. 5: anche dagli altri accessi delle stazioni.
-    private const val FORMAT = 5
+    // 6: ingressi di metro e stazioni FL da OpenStreetMap (la loro versione è nella chiave dei dati).
+    private const val FORMAT = 6
     private const val PREFIX = "timetable-"
 
     private fun file(context: Context, date: LocalDate, dataKey: String) =

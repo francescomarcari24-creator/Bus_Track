@@ -305,7 +305,10 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
         /** Treni regionali FL (tools/build_trains_db.py): incluso nell'app e scaricato (TrainsUpdater). */
         private const val TRAINS_ASSET_NAME = "trains.db"
         private const val TRAINS_DOWNLOADED_NAME = "trains-downloaded.db"
-        /** Database usato dall'app: quello di Roma Mobilità con dentro anche i treni FL. */
+        /** Ferrovie Roma-Lido e Roma-Viterbo (tools/build_cotral_db.py): incluso nell'app e scaricato (CotralUpdater). */
+        private const val COTRAL_ASSET_NAME = "cotral.db"
+        private const val COTRAL_DOWNLOADED_NAME = "cotral-downloaded.db"
+        /** Database usato dall'app: quello di Roma Mobilità con dentro anche i treni FL e le ferrovie Cotral. */
         private const val MERGED_NAME = "gtfs-merged.db"
         /** Versione dello schema che questa versione dell'app sa leggere. */
         const val SCHEMA_VERSION = 5
@@ -323,6 +326,9 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             val trainsFeedEndDate: String? = null,
             /** Database unito: da quale database di Roma Mobilità è stato fatto. */
             val mergedBase: String? = null,
+            /** Database unito: quale database delle ferrovie Cotral contiene (identificativo e data). */
+            val cotralSourceId: String? = null,
+            val cotralBuiltAt: String? = null,
         )
 
         fun readInfo(file: File): DbInfo? {
@@ -342,6 +348,8 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
                         trainsBuiltAt = meta["trains_built_at"],
                         trainsFeedEndDate = meta["trains_feed_end_date"],
                         mergedBase = meta["merged_base"],
+                        cotralSourceId = meta["cotral_source_id"],
+                        cotralBuiltAt = meta["cotral_built_at"],
                     )
                 }
             }.getOrNull()
@@ -369,6 +377,12 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
 
         /** Come [installDownloaded], per il database dei treni FL. */
         fun installTrains(context: Context, built: File) = install(context, built, TRAINS_DOWNLOADED_NAME)
+
+        /** Info del database delle ferrovie Cotral in uso (per il suo aggiornamento automatico). */
+        fun currentCotralInfo(context: Context): DbInfo? = chooseCotral(context.applicationContext)?.let(::readInfo)
+
+        /** Come [installDownloaded], per il database delle ferrovie Cotral. */
+        fun installCotral(context: Context, built: File) = install(context, built, COTRAL_DOWNLOADED_NAME)
 
         private fun install(context: Context, built: File, name: String) {
             val target = File(context.noBackupFilesDir, name)
@@ -419,79 +433,98 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
         private fun chooseBase(context: Context): File =
             newest(copyAsset(context, ASSET_NAME), File(context.noBackupFilesDir, DOWNLOADED_NAME))
 
-        /** Database dei treni FL da usare (null se manca, es. asset assente). */
-        private fun chooseTrains(context: Context): File? {
-            val asset = runCatching { copyAsset(context, TRAINS_ASSET_NAME) }.getOrNull()
-            val downloaded = File(context.noBackupFilesDir, TRAINS_DOWNLOADED_NAME)
+        /** Database aggiuntivo da usare, tra quello incluso nell'app e quello scaricato (null se mancano). */
+        private fun chooseExtra(context: Context, assetName: String, downloadedName: String): File? {
+            val asset = runCatching { copyAsset(context, assetName) }.getOrNull()
+            val downloaded = File(context.noBackupFilesDir, downloadedName)
             return when {
                 asset == null -> downloaded.takeIf { readInfo(it)?.schemaVersion == SCHEMA_VERSION }
                 else -> newest(asset, downloaded)
             }
         }
 
+        /** Database dei treni FL da usare (null se manca, es. asset assente). */
+        private fun chooseTrains(context: Context): File? = chooseExtra(context, TRAINS_ASSET_NAME, TRAINS_DOWNLOADED_NAME)
+
+        /** Database delle ferrovie Cotral (Roma-Lido, Roma-Viterbo) da usare (null se manca). */
+        private fun chooseCotral(context: Context): File? = chooseExtra(context, COTRAL_ASSET_NAME, COTRAL_DOWNLOADED_NAME)
+
+        /** Database da unire a quello di Roma Mobilità: file, info e prefisso delle sue chiavi in meta. */
+        private class Extra(val file: File, val info: DbInfo, val metaPrefix: String)
+
         /**
-         * Database usato dall'app: quello di Roma Mobilità con dentro i treni FL (stesse tabelle, id
-         * diversi; i profili orari dei treni vengono spostati dopo quelli dei bus). Si ricostruisce
-         * (~1 s: copia di ~23 MB e qualche migliaio di righe) solo se è cambiato uno dei due; se
-         * l'unione non riesce si usa il solo database di Roma Mobilità.
+         * Database usato dall'app: quello di Roma Mobilità con dentro i treni FL e le ferrovie Cotral (stesse
+         * tabelle, id diversi; i profili orari di ognuno vengono spostati dopo i precedenti). Si
+         * ricostruisce (~1 s: copia di ~23 MB e qualche migliaio di righe) solo se è cambiato uno dei
+         * database; se l'unione non riesce si usa il solo database di Roma Mobilità.
          */
         private fun chooseFile(context: Context): File {
             val base = chooseBase(context)
-            val trains = chooseTrains(context) ?: return base
             val baseInfo = readInfo(base) ?: return base
-            val trainsInfo = readInfo(trains)?.takeIf { it.schemaVersion == SCHEMA_VERSION } ?: return base
+            val extras = listOfNotNull(
+                chooseTrains(context)?.let { f -> readInfo(f)?.takeIf { it.schemaVersion == SCHEMA_VERSION }?.let { Extra(f, it, "trains") } },
+                chooseCotral(context)?.let { f -> readInfo(f)?.takeIf { it.schemaVersion == SCHEMA_VERSION }?.let { Extra(f, it, "cotral") } },
+            )
+            if (extras.isEmpty()) return base
             val baseKey = "${base.name}|${baseInfo.sourceMd5}|${baseInfo.builtAt}"
             val merged = File(context.noBackupFilesDir, MERGED_NAME)
             readInfo(merged)?.let { m ->
-                if (m.mergedBase == baseKey && m.trainsBuiltAt == trainsInfo.builtAt &&
-                    m.trainsSourceId == trainsInfo.sourceId.orEmpty()
+                val trains = extras.firstOrNull { it.metaPrefix == "trains" }?.info
+                val cotral = extras.firstOrNull { it.metaPrefix == "cotral" }?.info
+                if (m.mergedBase == baseKey &&
+                    m.trainsBuiltAt.orEmpty() == trains?.builtAt.orEmpty() && m.trainsSourceId.orEmpty() == trains?.sourceId.orEmpty() &&
+                    m.cotralBuiltAt.orEmpty() == cotral?.builtAt.orEmpty() && m.cotralSourceId.orEmpty() == cotral?.sourceId.orEmpty()
                 ) return merged
             }
-            return runCatching { merge(base, trains, trainsInfo, baseKey, merged) }
-                .onFailure { android.util.Log.e("BusTrack", "Unione con i treni FL non riuscita", it) }
+            return runCatching { merge(base, extras, baseKey, merged) }
+                .onFailure { android.util.Log.e("BusTrack", "Unione con treni FL e ferrovie Cotral non riuscita", it) }
                 .getOrDefault(base)
         }
 
-        private fun merge(base: File, trains: File, trainsInfo: DbInfo, baseKey: String, out: File): File {
+        private fun merge(base: File, extras: List<Extra>, baseKey: String, out: File): File {
             val started = System.nanoTime()
             val tmp = File(out.path + ".tmp")
             File(tmp.path + "-journal").delete()
             base.copyTo(tmp, overwrite = true)
             SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
                 db.rawQuery("PRAGMA journal_mode = OFF", null).close()
-                db.execSQL("ATTACH DATABASE ? AS t", arrayOf(trains.path))
-                val offset = db.rawQuery("SELECT COALESCE(MAX(profile_id), -1) + 1 FROM main.profile_stops", null)
-                    .use { it.moveToFirst(); it.getLong(0) }
-                db.beginTransaction()
-                try {
-                    for (table in listOf("routes", "stops", "route_patterns", "route_shapes", "calendar_dates", "stop_routes")) {
-                        db.execSQL("INSERT OR IGNORE INTO main.$table SELECT * FROM t.$table")
+                db.execSQL("CREATE TABLE IF NOT EXISTS main.profile_lengths (profile_id INTEGER PRIMARY KEY, stop_count INTEGER NOT NULL)")
+                for (extra in extras) {
+                    db.execSQL("ATTACH DATABASE ? AS t", arrayOf(extra.file.path))
+                    val offset = db.rawQuery("SELECT COALESCE(MAX(profile_id), -1) + 1 FROM main.profile_stops", null)
+                        .use { it.moveToFirst(); it.getLong(0) }
+                    db.beginTransaction()
+                    try {
+                        for (table in listOf("routes", "stops", "route_patterns", "route_shapes", "calendar_dates", "stop_routes")) {
+                            db.execSQL("INSERT OR IGNORE INTO main.$table SELECT * FROM t.$table")
+                        }
+                        db.execSQL(
+                            "INSERT OR IGNORE INTO main.trips SELECT trip_id, route_id, headsign, direction_id, service_id, " +
+                                "profile_id + $offset, start_sec FROM t.trips"
+                        )
+                        db.execSQL(
+                            "INSERT OR IGNORE INTO main.profile_stops SELECT stop_id, profile_id + $offset, idx, offset_sec FROM t.profile_stops"
+                        )
+                        db.execSQL("INSERT OR IGNORE INTO main.profile_lengths SELECT profile_id + $offset, stop_count FROM t.profile_lengths")
+                        val meta = db.compileStatement("INSERT OR REPLACE INTO main.meta VALUES (?, ?)")
+                        listOf(
+                            "${extra.metaPrefix}_source_id" to extra.info.sourceId.orEmpty(),
+                            "${extra.metaPrefix}_built_at" to extra.info.builtAt,
+                            "${extra.metaPrefix}_feed_end_date" to extra.info.feedEndDate,
+                        ).forEach { (k, v) -> meta.bindString(1, k); meta.bindString(2, v); meta.executeInsert() }
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
                     }
-                    db.execSQL(
-                        "INSERT OR IGNORE INTO main.trips SELECT trip_id, route_id, headsign, direction_id, service_id, " +
-                            "profile_id + $offset, start_sec FROM t.trips"
-                    )
-                    db.execSQL(
-                        "INSERT OR IGNORE INTO main.profile_stops SELECT stop_id, profile_id + $offset, idx, offset_sec FROM t.profile_stops"
-                    )
-                    db.execSQL("CREATE TABLE IF NOT EXISTS main.profile_lengths (profile_id INTEGER PRIMARY KEY, stop_count INTEGER NOT NULL)")
-                    db.execSQL("INSERT OR IGNORE INTO main.profile_lengths SELECT profile_id + $offset, stop_count FROM t.profile_lengths")
-                    val meta = db.compileStatement("INSERT OR REPLACE INTO main.meta VALUES (?, ?)")
-                    listOf(
-                        "merged_base" to baseKey,
-                        "trains_source_id" to trainsInfo.sourceId.orEmpty(),
-                        "trains_built_at" to trainsInfo.builtAt,
-                        "trains_feed_end_date" to trainsInfo.feedEndDate,
-                    ).forEach { (k, v) -> meta.bindString(1, k); meta.bindString(2, v); meta.executeInsert() }
-                    db.setTransactionSuccessful()
-                } finally {
-                    db.endTransaction()
+                    db.execSQL("DETACH DATABASE t")
                 }
-                db.execSQL("DETACH DATABASE t")
+                db.compileStatement("INSERT OR REPLACE INTO main.meta VALUES (?, ?)").apply {
+                    bindString(1, "merged_base"); bindString(2, baseKey); executeInsert()
+                }
             }
             File(tmp.path + "-journal").delete()
             check(tmp.renameTo(out) || (out.delete() && tmp.renameTo(out))) { "Impossibile installare $MERGED_NAME" }
-            android.util.Log.i("BusTrack", "Treni FL uniti al database in ${(System.nanoTime() - started) / 1_000_000} ms")
+            android.util.Log.i("BusTrack", "Uniti al database: ${extras.joinToString { it.metaPrefix }} in ${(System.nanoTime() - started) / 1_000_000} ms")
             return out
         }
 

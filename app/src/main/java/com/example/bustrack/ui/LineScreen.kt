@@ -125,7 +125,12 @@ fun LineScreen(line: LineState, vm: TransitViewModel) {
         // Treni FL: nessuna posizione live (solo ritardi e binari nel tabellone di ogni stazione).
         val isTrain = line.route.type == 2
         val status = if (isTrain) {
-            "Linea ${line.route.label} · Trenitalia · ${line.route.longName.orEmpty()}\nTocca una stazione per le partenze con ritardi e binari"
+            if (com.example.bustrack.gtfs.isFlRouteId(line.route.id)) {
+                "Linea ${line.route.label} · Trenitalia · ${line.route.longName.orEmpty()}\nTocca una stazione per le partenze con ritardi e binari"
+            } else {
+                // Roma-Lido e Roma-Viterbo: solo orari programmati (Cotral non pubblica dati in tempo reale).
+                "${line.route.longName ?: line.route.label} · ${line.route.agencyName ?: "Cotral"}\nTocca una stazione per gli orari delle partenze"
+            }
         } else when (val v = line.vehicles) {
             Load.Idle, Load.Loading -> "Cerco i mezzi in servizio…"
             is Load.Failed -> "Posizioni live non disponibili"

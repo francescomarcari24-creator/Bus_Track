@@ -42,7 +42,7 @@ data class PlanOptions(
     val noTram: Boolean = false,
     /** Percorsi a piedi senza scalinate, quando c'è un'alternativa. */
     val avoidStairs: Boolean = false,
-    /** Esclude i treni regionali FL (route_type 2). */
+    /** Esclude i treni regionali FL e le ferrovie Cotral (route_type 2). */
     val noTrains: Boolean = false,
 )
 
@@ -80,7 +80,7 @@ class RoutePlanner(
     /** Incrocio più vicino a ogni fermata (-1 se nessuno) e distanza, pre-calcolati nel grafo. */
     private val stopNode: IntArray,
     private val stopNodeGap: DoubleArray,
-    /** Accessi in più delle stazioni (vedi STATION_ENTRANCES): indice → (incrocio, metri ai binari). */
+    /** Ingressi delle stazioni (vedi [StationEntrances]): indice → (incrocio, metri ai binari). */
     private val extraNodes: Map<Int, List<Pair<Int, Double>>> = emptyMap(),
 ) {
     companion object {

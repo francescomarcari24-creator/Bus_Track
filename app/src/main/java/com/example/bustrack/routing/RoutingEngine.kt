@@ -33,25 +33,27 @@ object RoutingEngine {
             // (anche gli orari dei treni FL, uniti allo stesso database).
             val gtfsVersion = runCatching {
                 gtfs.db.rawQuery(
-                    "SELECT key, value FROM meta WHERE key IN ('source_md5', 'trains_source_id', 'trains_built_at') ORDER BY key",
+                    "SELECT key, value FROM meta WHERE key IN ('source_md5', 'trains_source_id', 'trains_built_at', " +
+                        "'cotral_source_id', 'cotral_built_at') ORDER BY key",
                     null,
                 ).use { c -> buildString { while (c.moveToNext()) append(c.getString(1)).append('/') } }
             }.getOrDefault("")
-            val dataKey = "$gtfsVersion|walk2"
+            val entrances = StationEntrances.load(context)
+            val dataKey = "$gtfsVersion|walk2|ingressi${entrances.version}"
             val key = "$today|$dataKey"
             planners[key]?.let { return@withLock it }
             val started = System.nanoTime()
             val w = walk ?: WalkData.load(context).also { walk = it }
             val day = TimetableCache.load(context, today, dataKey)
-                ?: TimetableLoader.load(gtfs.db, w, today).also { TimetableCache.save(context, it, dataKey) }
+                ?: TimetableLoader.load(gtfs.db, w, today, entrances).also { TimetableCache.save(context, it, dataKey) }
             val lat = DoubleArray(day.stopIds.size)
             val lon = DoubleArray(day.stopIds.size)
             gtfs.db.rawQuery("SELECT stop_id, lat, lon FROM stops", null).use { c ->
                 while (c.moveToNext()) day.stopIndex[c.getString(0)]?.let { i -> lat[i] = c.getDouble(1); lon[i] = c.getDouble(2) }
             }
-            val (node, gap) = stopNodes(w, day, lat, lon)
-            val entrances = stationEntranceNodes(w.graph, day.stopIndex)
-            RoutePlanner(w.graph, day, lat, lon, today.atStartOfDay(rome).toEpochSecond(), node, gap, entrances).also {
+            val entranceNodes = entrances.nodes(w.graph, day.stopIndex)
+            val (node, gap) = stopNodes(w, day, lat, lon, entrances.replaced(entranceNodes, day.stopIds))
+            RoutePlanner(w.graph, day, lat, lon, today.atStartOfDay(rome).toEpochSecond(), node, gap, entranceNodes).also {
                 // Si tengono in memoria al massimo due giorni (oggi e quello scelto), più vecchi fuori.
                 planners[key] = it
                 while (planners.size > 2) planners.remove(planners.keys.first())

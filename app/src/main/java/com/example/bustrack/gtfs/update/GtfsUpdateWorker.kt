@@ -23,8 +23,8 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 /**
- * Controllo giornaliero del GTFS statico (vedi [GtfsUpdater]) e degli orari Trenitalia dei treni FL
- * (vedi [TrainsUpdater]). I controlli sono leggeri; download (48 MB e 14 MB) e ricostruzione
+ * Controllo giornaliero del GTFS statico (vedi [GtfsUpdater]), degli orari Trenitalia dei treni FL
+ * (vedi [TrainsUpdater]) e di quelli Cotral di Roma-Lido e Roma-Viterbo (vedi [CotralUpdater]). I controlli sono leggeri; download (48 MB e 14 MB) e ricostruzione
  * (1–3 minuti) avvengono solo se sono usciti dati nuovi, in
  * primo piano con una notifica discreta, e su rete a consumo solo se i dati attuali stanno per scadere.
  */
@@ -67,6 +67,17 @@ class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
                 failures++
             }
         }
+        if (only != ONLY_GTFS) {
+            try {
+                outcomes += when (val result = CotralUpdater(applicationContext).run(force)) {
+                    CotralUpdater.Result.UpToDate -> OUTCOME_UP_TO_DATE.also { Log.i(TAG, "Orari delle ferrovie Cotral già aggiornati") }
+                    is CotralUpdater.Result.Updated -> OUTCOME_UPDATED.also { Log.i(TAG, "Orari delle ferrovie Cotral aggiornati, validi fino al ${result.feedEndDate}") }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Aggiornamento degli orari delle ferrovie Cotral fallito", e)
+                failures++
+            }
+        }
         if (failures > 0 && outcomes.none { it == OUTCOME_UPDATED }) {
             // Controllo chiesto a mano: si dice subito che non è andato. Quello automatico riprova
             // più tardi (attesa crescente), al massimo qualche volta: poi c'è il controllo del giorno dopo.
@@ -88,13 +99,13 @@ class GtfsUpdateWorker(context: Context, params: WorkerParameters) : CoroutineWo
         val nm = applicationContext.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Aggiornamento orari", NotificationManager.IMPORTANCE_MIN).apply {
-                description = "Download e preparazione dei nuovi orari di Roma Mobilità e Trenitalia"
+                description = "Download e preparazione dei nuovi orari di Roma Mobilità, Trenitalia e Cotral"
             }
         )
         val n = Notification.Builder(applicationContext, CHANNEL)
             .setSmallIcon(R.drawable.ic_bus_notification)
             .setContentTitle("Aggiorno orari e fermate")
-            .setContentText("Controllo i nuovi dati di Roma Mobilità e Trenitalia")
+            .setContentText("Controllo i nuovi dati di Roma Mobilità, Trenitalia e Cotral")
             .setOngoing(true)
             .build()
         return ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)

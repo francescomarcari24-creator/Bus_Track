@@ -1,6 +1,9 @@
 package com.example.bustrack
 
 import com.example.bustrack.gtfs.ViaggiaTreno
+import com.example.bustrack.gtfs.isFlStationId
+import com.example.bustrack.gtfs.isFlRouteId
+import com.example.bustrack.gtfs.isTrainRouteId
 import com.example.bustrack.gtfs.isTrainStationId
 import com.example.bustrack.gtfs.stopKindLabel
 import com.example.bustrack.gtfs.trainNumberOf
@@ -71,5 +74,22 @@ class TrainsTest {
             TrainsUpdater.downloadUrl(published.assetId),
         )
         assertNull(TrainsUpdater.parseDatasetPage("<html></html>"))
+    }
+
+    @Test
+    fun cotralRailIds() {
+        assertTrue(isTrainStationId("RL_PORTASPAOLO"))
+        assertTrue(isTrainStationId("RN_FLAMINIO"))
+        assertFalse(isFlStationId("RL_PORTASPAOLO"))
+        assertTrue(isTrainRouteId("RL"))
+        assertTrue(isTrainRouteId("RV"))
+        assertTrue(isTrainRouteId("RVX"))
+        assertFalse(isTrainRouteId("C19"))
+        assertFalse(isFlRouteId("RL"))
+        assertTrue(isFlRouteId("FL1"))
+        // Nessun numero di treno: niente richieste a ViaggiaTreno per le ferrovie Cotral.
+        assertNull(trainNumberOf("RL160_8957364"))
+        assertNull(trainNumberOf("RV160_8957500"))
+        assertEquals("Stazione ferroviaria", stopKindLabel("RL_COLOMBO", null))
     }
 }

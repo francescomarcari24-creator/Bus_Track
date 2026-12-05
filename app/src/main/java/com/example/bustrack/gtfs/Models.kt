@@ -18,7 +18,7 @@ data class Stop(
     val lat: Double,
     val lon: Double,
 ) {
-    /** Stazione dei treni regionali (linee FL), non palina di Roma Mobilità. */
+    /** Stazione ferroviaria (treni FL, Roma-Lido o Roma-Viterbo), non palina di Roma Mobilità. */
     val isTrainStation: Boolean get() = isTrainStationId(id)
 
     /** Sottotitolo della fermata: "Palina 70001" oppure "Stazione ferroviaria". */
@@ -29,8 +29,14 @@ data class Stop(
  * Le stazioni FL hanno id "S" + codice RFI a 5 cifre (es. S08409 = Roma Termini, lo stesso codice di
  * ViaggiaTreno; vedi tools/build_trains_db.py); le paline di Roma Mobilità hanno id solo numerici.
  */
-fun isTrainStationId(stopId: String): Boolean =
+fun isFlStationId(stopId: String): Boolean =
     stopId.length == 6 && stopId[0] == 'S' && (1 until 6).all { stopId[it].isDigit() }
+
+/** Stazioni delle ferrovie Cotral: id "RL_…" (Roma-Lido) e "RN_…" (Roma-Viterbo); vedi tools/build_cotral_db.py. */
+fun isCotralStationId(stopId: String): Boolean = stopId.startsWith("RL_") || stopId.startsWith("RN_")
+
+/** Stazione ferroviaria: treni FL o ferrovie Cotral (tabellone delle partenze, icona del treno). */
+fun isTrainStationId(stopId: String): Boolean = isFlStationId(stopId) || isCotralStationId(stopId)
 
 /** Etichetta delle stazioni FL al posto di "Palina N" (anche nel dettaglio dei luoghi del navigatore). */
 const val TRAIN_STATION_LABEL = "Stazione ferroviaria"
@@ -39,8 +45,14 @@ fun stopKindLabel(stopId: String, code: String?): String =
     if (isTrainStationId(stopId)) TRAIN_STATION_LABEL else "Palina ${code ?: stopId}"
 
 /** Linee dei treni regionali: "FL1"…"FL8" (vedi tools/build_trains_db.py). */
-fun isTrainRouteId(routeId: String): Boolean =
+fun isFlRouteId(routeId: String): Boolean =
     routeId.length == 3 && routeId.startsWith("FL") && routeId[2].isDigit()
+
+/** Ferrovie Cotral: Roma-Lido, Roma-Viterbo urbana ed extraurbana (vedi tools/build_cotral_db.py). */
+val COTRAL_ROUTE_IDS = setOf("RL", "RV", "RVX")
+
+/** Linee ferroviarie: treni FL e ferrovie Cotral (icona del treno nel navigatore). */
+fun isTrainRouteId(routeId: String): Boolean = isFlRouteId(routeId) || routeId in COTRAL_ROUTE_IDS
 
 /** Numero del treno dall'id della corsa FL ("FS12601_2" → "12601"); null per le corse di Roma Mobilità. */
 fun trainNumberOf(tripId: String): String? =

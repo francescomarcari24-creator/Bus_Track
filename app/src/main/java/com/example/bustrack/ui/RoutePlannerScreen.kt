@@ -498,7 +498,7 @@ private fun RouteOptionsPanel(
         OptionRow("Evita il tram", "Esclude le linee del tram", options.noTram) {
             onChange(options.copy(noTram = it))
         }
-        OptionRow("Evita i treni regionali", "Esclude i treni FL1–FL8", options.noTrains) {
+        OptionRow("Evita i treni regionali", "Esclude i treni FL1–FL8, la Roma-Lido e la Roma-Viterbo", options.noTrains) {
             onChange(options.copy(noTrains = it))
         }
         OptionRow("Evita le scale", "Tratti a piedi senza scalinate, quando possibile", options.avoidStairs) {

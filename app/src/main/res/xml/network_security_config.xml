@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Tutto in HTTPS tranne ViaggiaTreno (ritardi e binari dei treni FL): il suo servizio risponde solo in
+    Tutto in HTTPS tranne ViaggiaTreno (ritardi e binari dei treni FL) e il GTFS di Cotral: rispondono solo in
     HTTP (la versione HTTPS rimanda all'HTTP), quindi solo per quel dominio si permette il traffico in chiaro.
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="false" />
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">www.viaggiatreno.it</domain>
+        <!-- GTFS ferroviario di Cotral (orari di Roma-Lido e Roma-Viterbo): pubblicato solo in HTTP. -->
+        <domain includeSubdomains="false">travel.mob.cotralspa.it</domain>
     </domain-config>
 </network-security-config>

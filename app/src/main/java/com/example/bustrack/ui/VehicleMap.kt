@@ -153,6 +153,10 @@ fun metroColor(label: String): Int? = when (label.uppercase()) {
     "FL6" -> 0xFF7A5195.toInt()
     "FL7" -> 0xFFD7262D.toInt()
     "FL8" -> 0xFF3E8EDE.toInt()
+    // Ferrovie Cotral, come tools/build_cotral_db.py
+    "RL" -> 0xFF00AEEF.toInt() // Roma-Lido (Metromare)
+    "RV" -> 0xFFF39200.toInt() // Roma-Viterbo urbana
+    "RVX" -> 0xFFC77700.toInt() // Roma-Viterbo extraurbana
     else -> null
 }
 

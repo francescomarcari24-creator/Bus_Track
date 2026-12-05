@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { com.example.bustrack.update.UpdateChecker.check(this@MainActivity) }
         // Controllo giornaliero di nuovi orari e fermate di Roma Mobilità (se già pianificato non cambia nulla).
         GtfsUpdateWorker.schedule(this)
+        // Controllo giornaliero di nuove versioni dell'app, anche senza aprirla (notifica una volta per versione).
+        com.example.bustrack.update.AppUpdateWorker.schedule(this)
         setContent {
             BusTrackTheme {
                 BusTrackApp()

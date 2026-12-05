@@ -80,9 +80,11 @@ private fun SettingsScreen(onBack: () -> Unit) {
     // Info sui dati in uso: rilette dopo ogni controllo concluso (potrebbero essere cambiati).
     var dbInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
     var trainsInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
+    var cotralInfo by remember { mutableStateOf<GtfsStaticDb.Companion.DbInfo?>(null) }
     LaunchedEffect(lastCheck?.state?.isFinished) {
         dbInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentInfo(context) }.getOrNull() }
         trainsInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentTrainsInfo(context) }.getOrNull() }
+        cotralInfo = withContext(Dispatchers.IO) { runCatching { GtfsStaticDb.currentCotralInfo(context) }.getOrNull() }
     }
 
     Column(
@@ -224,6 +226,17 @@ private fun SettingsScreen(onBack: () -> Unit) {
                     "Orario ufficiale Trenitalia · l'app controlla ogni giorno se ne è uscito uno nuovo",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                cotralInfo?.let { cotral ->
+                    Text(
+                        "Roma-Lido e Roma-Viterbo valide fino al ${formatYmd(cotral.feedEndDate)}",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    Text(
+                        "Orario Cotral · l'app lo riscarica ogni giorno",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -255,6 +268,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
             "Orari, fermate, posizioni dei mezzi e avvisi: Roma Mobilità (dati aperti GTFS e GTFS-Realtime).\n" +
                 "Treni FL: orario ufficiale Trenitalia in NeTEx dal Punto di Accesso Nazionale (NAP); " +
                 "ritardi e binari da ViaggiaTreno; avvisi dall'infomobilità Trenitalia.\n" +
+                "Ferrovie Roma-Lido e Roma-Viterbo: orario Cotral (GTFS ferroviario).\n" +
                 "Mappa: © OpenStreetMap contributors, stile e servizio OpenFreeMap, visualizzazione MapLibre.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

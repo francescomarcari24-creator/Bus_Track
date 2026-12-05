@@ -17,6 +17,7 @@ import java.time.ZoneId
  * Facoltativo `--el at <epoch secondi>`: partenza a quell'ora invece che adesso; con `--ez arriveBy true`
  * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL. Per provare i dati live dei treni:
  * `--es trainDelays 12345:20,12347:5` (numero del treno: minuti di ritardo), `--es cancelledTrains 12349`.
+ * `--ez cotralUpdate true`: solo aggiornamento forzato degli orari delle ferrovie Cotral.
  */
 class DebugPlanReceiver : BroadcastReceiver() {
     private fun trainLive(intent: Intent): com.example.bustrack.routing.LiveInfo? {
@@ -31,6 +32,12 @@ class DebugPlanReceiver : BroadcastReceiver() {
         val pending = goAsync()
         Thread {
             try {
+                if (intent.getBooleanExtra("cotralUpdate", false)) {
+                    // `--ez cotralUpdate true`: scarica e ricostruisce subito gli orari delle ferrovie Cotral.
+                    val r = com.example.bustrack.gtfs.update.CotralUpdater(context).run(force = true)
+                    Log.i("BusTrack", "PLAN aggiornamento Cotral: $r; in uso ${GtfsStaticDb.currentCotralInfo(context)}")
+                    return@Thread
+                }
                 val t0 = System.nanoTime()
                 val gtfs = GtfsStaticDb.shared(context)
                 val at = intent.getLongExtra("at", System.currentTimeMillis() / 1000)

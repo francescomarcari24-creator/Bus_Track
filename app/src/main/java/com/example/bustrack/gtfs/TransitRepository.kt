@@ -148,11 +148,12 @@ class TransitRepository(private val context: Context) {
             val scheduled = db.scheduledArrivals(stopId, now - TRAIN_LATE_SECONDS, now + windowSeconds, limit = 150, departuresOnly = true)
             // Due richieste: i treni partiti poco fa (ancora in ritardo) e quelli dell'ora successiva;
             // ViaggiaTreno restituisce circa le due ore dopo l'orario chiesto, con un tetto di righe.
-            val live = runCatching {
+            // ViaggiaTreno conosce solo le stazioni FL: le ferrovie Cotral hanno solo gli orari programmati.
+            val live = if (!isFlStationId(stopId)) null else runCatching {
                 (ViaggiaTreno.departures(stopId, now - 30 * 60) + ViaggiaTreno.departures(stopId, now + 60 * 60))
                     .groupBy { it.trainNumber }
             }.onFailure { Log.w(TAG, "ViaggiaTreno non disponibile: ${it.message}") }
-            val byNumber = live.getOrNull()
+            val byNumber = live?.getOrNull()
             val arrivals = scheduled.mapNotNull { a ->
                 val d = a.trainNumber?.let { n -> byNumber?.get(n) }
                     ?.minByOrNull { kotlin.math.abs(it.scheduled - a.time) }
@@ -168,7 +169,7 @@ class TransitRepository(private val context: Context) {
                 // Senza ritardo noto: solo i treni non ancora partiti secondo l'orario.
                 shown.takeIf { it.time >= now - 60 && (delay != null || a.time >= now - 60) }
             }.sortedBy { it.time }.take(40)
-            StopArrivals(arrivals = arrivals, realtimeAvailable = live.isSuccess, feedTimestamp = null)
+            StopArrivals(arrivals = arrivals, realtimeAvailable = live?.isSuccess ?: true, feedTimestamp = null)
         }
 
     /** Previsioni live di tutte le corse (feed TripUpdates), per seguire i mezzi di una navigazione. */
