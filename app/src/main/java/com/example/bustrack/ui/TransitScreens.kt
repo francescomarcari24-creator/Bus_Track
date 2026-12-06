@@ -270,6 +270,8 @@ fun BusTrackApp(vm: TransitViewModel = viewModel()) {
         com.example.bustrack.PendingStopOpen.navTo.value = null
         val settings = com.example.bustrack.settings.AppSettings.get(appContext)
         fun saved(id: String?): Place? {
+            // Luogo scelto in un promemoria ("place:{…}").
+            com.example.bustrack.navigation.DepartureReminders.placeFromTarget(id)?.let { return it }
             val home = id == com.example.bustrack.navigation.NavShortcuts.HOME
             if (!home && id != com.example.bustrack.navigation.NavShortcuts.WORK) return null
             return (if (home) settings.homePlace.value else settings.workPlace.value)
@@ -279,7 +281,9 @@ fun BusTrackApp(vm: TransitViewModel = viewModel()) {
         // Partenza indicata (dai promemoria: Casa o Lavoro), altrimenti la posizione attuale.
         val origin = saved(com.example.bustrack.PendingStopOpen.navFrom.value)
         com.example.bustrack.PendingStopOpen.navFrom.value = null
-        com.example.bustrack.navigation.NavShortcuts.reportUsed(appContext, which)
+        if (which == com.example.bustrack.navigation.NavShortcuts.HOME || which == com.example.bustrack.navigation.NavShortcuts.WORK) {
+            com.example.bustrack.navigation.NavShortcuts.reportUsed(appContext, which)
+        }
         val start = com.example.bustrack.PendingStopOpen.navStart.value
         com.example.bustrack.PendingStopOpen.navStart.value = false
         if (place == null) { openTab(Tabs.ROUTE); return@LaunchedEffect }

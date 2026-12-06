@@ -42,8 +42,8 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Promemoria per uscire: "arrivare a [to] entro [arriveMinute] nei giorni [days], partendo da [from]".
- * [to] è Casa o Lavoro ([NavShortcuts.HOME]/[NavShortcuts.WORK]); [from] anche [FROM_HERE] (la
- * posizione al momento del calcolo).
+ * [to] è Casa o Lavoro ([NavShortcuts.HOME]/[NavShortcuts.WORK]) oppure [TO_PLACE] (il luogo
+ * [toPlace]); [from] Casa, Lavoro o [FROM_HERE] (la posizione al momento del calcolo).
  */
 data class DepartureReminder(
     val id: Int,
@@ -55,9 +55,14 @@ data class DepartureReminder(
     val enabled: Boolean = true,
     /** Minuti di anticipo voluti sull'ora di arrivo (il percorso deve arrivare entro arrivo − margine). */
     val marginMin: Int = 0,
+    /** Niente promemoria nei giorni festivi ([Holidays]). */
+    val skipHolidays: Boolean = true,
+    /** Con [to] = [TO_PLACE]: il luogo da raggiungere. */
+    val toPlace: Place? = null,
 ) {
     companion object {
         const val FROM_HERE = "here"
+        const val TO_PLACE = "place"
     }
 }
 
@@ -110,7 +115,8 @@ object DepartureReminders {
                 JSONObject()
                     .put("id", r.id).put("to", r.to).put("from", r.from).put("arrive", r.arriveMinute)
                     .put("days", JSONArray(r.days.map { it.value })).put("enabled", r.enabled)
-                    .put("margin", r.marginMin)
+                    .put("margin", r.marginMin).put("holidays", r.skipHolidays)
+                    .apply { r.toPlace?.let { put("place", placeJson(it)) } }
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LIST, arr.toString()).apply()
@@ -127,6 +133,7 @@ object DepartureReminders {
         fun has(id: String) = when (id) {
             NavShortcuts.HOME -> settings.homePlace.value != null
             NavShortcuts.WORK -> settings.workPlace.value != null
+            DepartureReminder.TO_PLACE -> r.toPlace != null
             else -> true
         }
         return listOf(r.to, r.from).firstOrNull { !has(it) }?.let(::placeName)
@@ -147,6 +154,8 @@ object DepartureReminders {
                     days = (0 until d.length()).map { DayOfWeek.of(d.getInt(it)) }.toSet(),
                     enabled = o.optBoolean("enabled", true),
                     marginMin = o.optInt("margin", 0),
+                    skipHolidays = o.optBoolean("holidays", true),
+                    toPlace = o.optJSONObject("place")?.let(::placeFromJson),
                 )
             }
         }.getOrDefault(emptyList())
@@ -156,15 +165,16 @@ object DepartureReminders {
 
     /**
      * Prossima volta del promemoria (epoch secondi dell'arrivo voluto) dopo [now], esclusa [done]
-     * (quella già notificata); null se non ha giorni.
+     * (quella già notificata) e, se chiesto, saltando i festivi; null se non ha giorni.
      */
     fun nextOccurrence(r: DepartureReminder, now: Long, done: Long?): Long? {
         if (r.days.isEmpty()) return null
         val today = Instant.ofEpochSecond(now).atZone(ROME).toLocalDate()
         val time = LocalTime.of(r.arriveMinute / 60, r.arriveMinute % 60)
-        return (0..7L).asSequence()
+        // Tre settimane bastano anche con le feste di fine anno e un solo giorno scelto.
+        return (0..21L).asSequence()
             .map { today.plusDays(it) }
-            .filter { it.dayOfWeek in r.days }
+            .filter { it.dayOfWeek in r.days && !(r.skipHolidays && Holidays.isHoliday(it)) }
             .map { it.atTime(time).atZone(ROME).toEpochSecond() }
             .firstOrNull { it > now && it != done }
     }
@@ -177,8 +187,8 @@ object DepartureReminders {
         data object Notify : Step
         /** Nessun percorso fino a un'ora dall'arrivo: avvisare che non si trova come arrivare. */
         data object NoRoute : Step
-        /** Troppo tardi: niente notifica per questa volta. */
-        data object Skip : Step
+        /** Uscita già passata: avvisare del ritardo, con il primo percorso da adesso. */
+        data object Late : Step
     }
 
     /**
@@ -188,11 +198,30 @@ object DepartureReminders {
      */
     fun step(departure: Long?, now: Long, target: Long): Step = when {
         departure == null -> if (target - now > 60 * 60) Step.Recheck(now + 15 * 60) else Step.NoRoute
-        // Uscita già passata da più di 10 minuti (es. promemoria creato all'ultimo): niente avviso.
-        departure < now - 10 * 60 -> Step.Skip
+        // Uscita già passata da più di 10 minuti (lontano dal solito, promemoria creato all'ultimo):
+        // si avvisa del ritardo col primo percorso da adesso.
+        departure < now - 10 * 60 -> Step.Late
         departure - now <= 2 * 60 -> Step.Notify
-        departure - now > 25 * 60 -> Step.Recheck(departure - 20 * 60)
-        else -> Step.Recheck(maxOf(now + 30, departure - 60))
+        departure - now > 25 * 60 -> Step.Recheck(departure - COUNTDOWN_SEC)
+        // Durante il conto alla rovescia si ricalcola ogni 5 minuti (i ritardi spostano l'uscita).
+        else -> Step.Recheck(maxOf(now + 30, minOf(departure - 60, now + 5 * 60)))
+    }
+
+    /** Notifica silenziosa "Esci alle…" col conto alla rovescia: da [COUNTDOWN_SEC] prima della partenza. */
+    fun showCountdown(departure: Long, now: Long): Boolean = departure - now in (2 * 60 + 1)..(25 * 60)
+
+    /**
+     * Avviso di servizio accorciato per la notifica: "FL3: Lavori tra Roma e Viterbo…". Negli avvisi
+     * Trenitalia il titolo elenca solo le linee: si usa il testo.
+     */
+    fun alertText(label: String, header: String, description: String?, max: Int = 80): String {
+        var text = header.removePrefix("Trenitalia · ").trim()
+        if ((text.startsWith("Linea ", ignoreCase = true) || text.startsWith("Linee ", ignoreCase = true)) && !description.isNullOrBlank()) {
+            text = description.trim()
+        }
+        text = text.replace(Regex("""\s+"""), " ")
+        if (text.length > max) text = text.take(max).substringBeforeLast(' ').trimEnd(',', ';', ':', '-', '·', ' ') + "…"
+        return "$label: $text"
     }
 
     // ---- Sveglie ----
@@ -263,6 +292,7 @@ object DepartureReminders {
     }
 
     private fun cancel(context: Context, id: Int) {
+        context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_BASE + id)
         val am = context.getSystemService(AlarmManager::class.java)
         am.cancel(alarmIntent(context, id, 0))
         am.cancel(snoozeIntent(context, id, 0))
@@ -322,8 +352,37 @@ object DepartureReminders {
     fun placeName(id: String) = when (id) {
         NavShortcuts.HOME -> "Casa"
         NavShortcuts.WORK -> "Lavoro"
+        DepartureReminder.TO_PLACE -> "il luogo scelto"
         else -> "la tua posizione"
     }
+
+    /** Nome della meta di [r]: "Casa", "Lavoro" o il nome del luogo scelto. */
+    fun destName(r: DepartureReminder): String =
+        if (r.to == DepartureReminder.TO_PLACE) r.toPlace?.name ?: "Luogo" else placeName(r.to)
+
+    /**
+     * Meta da passare all'app ([MainActivity.EXTRA_NAV_TO]): "home", "work" o "place:{…}" col luogo
+     * (vedi [placeFromTarget]).
+     */
+    fun navTarget(r: DepartureReminder): String =
+        if (r.to == DepartureReminder.TO_PLACE && r.toPlace != null) PLACE_PREFIX + placeJson(r.toPlace) else r.to
+
+    /** Il luogo di una meta "place:{…}" ([navTarget]); null per le altre. */
+    fun placeFromTarget(target: String?): Place? =
+        target?.takeIf { it.startsWith(PLACE_PREFIX) }?.let { runCatching { placeFromJson(JSONObject(it.removePrefix(PLACE_PREFIX))) }.getOrNull() }
+
+    private fun placeJson(p: Place) = JSONObject().put("name", p.name).put("detail", p.detail ?: "")
+        .put("lat", p.lat).put("lon", p.lon).put("kind", p.kind.name)
+
+    private fun placeFromJson(o: JSONObject) = Place(
+        o.getString("name"), o.optString("detail").ifEmpty { null }, o.getDouble("lat"), o.getDouble("lon"),
+        runCatching { PlaceKind.valueOf(o.optString("kind")) }.getOrDefault(PlaceKind.ADDRESS),
+    )
+
+    private const val PLACE_PREFIX = "place:"
+    /** Il conto alla rovescia parte (e il calcolo si ripete) da questi secondi prima della partenza. */
+    const val COUNTDOWN_SEC = 20 * 60L
+    const val CHANNEL_SOON = "departure_soon"
 
     internal const val EXTRA_ID = "reminder_id"
     internal const val EXTRA_TARGET = "reminder_target"
@@ -387,10 +446,9 @@ class DepartureReminderWorker(context: Context, params: WorkerParameters) : Coro
             NavShortcuts.WORK -> settings.workPlace.value
             else -> null
         }
-        val dest = saved(r.to)?.copy(
-            name = DepartureReminders.placeName(r.to),
-            kind = if (r.to == NavShortcuts.HOME) PlaceKind.HOME else PlaceKind.WORK,
-        )
+        val destName = DepartureReminders.destName(r)
+        val dest = if (r.to == DepartureReminder.TO_PLACE) r.toPlace
+            else saved(r.to)?.copy(name = destName, kind = if (r.to == NavShortcuts.HOME) PlaceKind.HOME else PlaceKind.WORK)
         // "Dove mi trovo": posizione attuale se Android la concede ad app chiusa ("Consenti sempre"),
         // altrimenti l'ultima trovata dall'app, di cui si dice l'ora se è vecchia.
         var positionAt: Long? = null
@@ -429,27 +487,49 @@ class DepartureReminderWorker(context: Context, params: WorkerParameters) : Coro
                 stepTarget = deadline - ALERT_EXTRA_SEC
             }
         }
-        val step = if (snoozed) (if (journey != null) DepartureReminders.Step.Notify else DepartureReminders.Step.NoRoute)
-            else DepartureReminders.step(journey?.departure, now, stepTarget)
+        val step = if (snoozed) {
+            if (journey != null && journey.departure >= now - 10 * 60) DepartureReminders.Step.Notify else DepartureReminders.Step.Late
+        } else DepartureReminders.step(journey?.departure, now, stepTarget)
         val oldPosition = positionAt?.takeIf { now - it > 10 * 60 }?.let { "Calcolato dalla tua posizione delle ${DepartureReminders.hhmm(it)}" }
         Log.i(TAG, "Promemoria $id verso ${r.to} entro ${DepartureReminders.hhmm(target)} (margine ${r.marginMin} min): " +
             "partenza ${journey?.departure?.let(DepartureReminders::hhmm)}${alert?.let { ", avviso: $it" }.orEmpty()} → $step")
-        DepartureReminders.savePlan(ctx, id, journey?.let { DepartureReminders.Plan(target, it.departure, it.arrival, rideText(it), alert) })
+        val entro = "entro le ${DepartureReminders.hhmm(target)}"
         when (step) {
-            is DepartureReminders.Step.Recheck -> DepartureReminders.setAlarm(ctx, id, target, step.at)
+            is DepartureReminders.Step.Recheck -> {
+                DepartureReminders.savePlan(ctx, id, journey?.let { DepartureReminders.Plan(target, it.departure, it.arrival, rideText(it), alert) })
+                // Ultimi 20 minuti: notifica silenziosa col conto alla rovescia fino all'uscita.
+                if (journey != null && DepartureReminders.showCountdown(journey.departure, now)) {
+                    notify(r, target, "Esci alle ${DepartureReminders.hhmm(journey.departure)} per $destName ($entro)",
+                        listOfNotNull(rideText(journey), alert?.let { "⚠ $it" }, oldPosition).joinToString("\n"),
+                        countdownTo = journey.departure)
+                }
+                DepartureReminders.setAlarm(ctx, id, target, step.at)
+            }
             DepartureReminders.Step.Notify -> {
-                notify(r, target, "Esci adesso per ${DepartureReminders.placeName(r.to)} (entro le ${DepartureReminders.hhmm(target)})",
-                    listOfNotNull(rideText(journey!!), alert?.let { "⚠ $it" }, oldPosition).joinToString("\n"), actions = true)
+                DepartureReminders.savePlan(ctx, id, DepartureReminders.Plan(target, journey!!.departure, journey.arrival, rideText(journey), alert))
+                notify(r, target, "Esci adesso per $destName ($entro)",
+                    listOfNotNull(rideText(journey), alert?.let { "⚠ $it" }, oldPosition).joinToString("\n"), actions = true)
                 DepartureReminders.markDone(ctx, id, target)
                 DepartureReminders.reschedule(ctx)
             }
-            DepartureReminders.Step.NoRoute -> {
-                notify(r, target, "Nessun percorso per ${DepartureReminders.placeName(r.to)} entro le ${DepartureReminders.hhmm(target)}",
-                    "Non trovo mezzi per arrivare in tempo (servizio notturno, sciopero o linee sospese?). Tocca per cercare un'alternativa.")
-                DepartureReminders.markDone(ctx, id, target)
-                DepartureReminders.reschedule(ctx)
-            }
-            DepartureReminders.Step.Skip -> {
+            DepartureReminders.Step.NoRoute, DepartureReminders.Step.Late -> {
+                // Non si arriva più in tempo (o non c'è un percorso "entro"): il primo percorso da adesso.
+                val best = runCatching { nav.bestJourney(origin, dest) }.getOrNull()
+                val bestAlert = best?.let { alertFor(it) }
+                DepartureReminders.savePlan(ctx, id, best?.let { DepartureReminders.Plan(target, now, it.arrival, rideText(it), bestAlert) })
+                when {
+                    best == null -> notify(r, target, "Nessun percorso per $destName $entro",
+                        "Non trovo mezzi per arrivare in tempo (servizio notturno, sciopero o linee sospese?). Tocca per cercare un'alternativa.")
+                    best.arrival <= deadline -> notify(r, target, "Esci adesso per $destName ($entro)",
+                        listOfNotNull(rideText(best), bestAlert?.let { "⚠ $it" }, oldPosition).joinToString("\n"), actions = true)
+                    else -> notify(r, target, "Sei in ritardo per $destName ($entro)",
+                        listOfNotNull(
+                            "Esci adesso: arrivi alle ${DepartureReminders.hhmm(best.arrival)}, " +
+                                "${(best.arrival - deadline + 59) / 60} min dopo.",
+                            rideText(best), bestAlert?.let { "⚠ $it" }, oldPosition,
+                        ).joinToString("\n"),
+                        actions = true)
+                }
                 DepartureReminders.markDone(ctx, id, target)
                 DepartureReminders.reschedule(ctx)
             }
@@ -464,51 +544,67 @@ class DepartureReminderWorker(context: Context, params: WorkerParameters) : Coro
         } ?: return null
         for (ride in j.legs.filterIsInstance<LegView.Ride>()) {
             val a = alerts.firstOrNull { it.isActiveAt(ride.departure) && it.concerns(listOf(ride.label), listOf(ride.from.id, ride.to.id)) }
-            if (a != null) return "${ride.label}: ${a.header}"
+            if (a != null) return DepartureReminders.alertText(ride.label, a.header, a.description)
         }
         return null
     }
 
     private fun rideText(j: com.example.bustrack.ui.JourneyView): String = DepartureReminders.journeyText(j)
 
-    private fun notify(r: DepartureReminder, target: Long, title: String, text: String, actions: Boolean = false) {
+    /**
+     * Notifica del promemoria. Con [countdownTo] è quella silenziosa del conto alla rovescia (fino a
+     * quell'ora), altrimenti quella che suona; [actions]: tasti "Avvia navigazione" e "Tra 5 minuti".
+     */
+    private fun notify(r: DepartureReminder, target: Long, title: String, text: String, actions: Boolean = false, countdownTo: Long? = null) {
         val ctx = applicationContext
         if (ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(DepartureReminders.CHANNEL, "Promemoria per uscire", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Quando è ora di uscire per arrivare in tempo a Casa o al Lavoro"
+                description = "Quando è ora di uscire per arrivare in tempo"
             }
         )
-        val open = PendingIntent.getActivity(
+        nm.createNotificationChannel(
+            NotificationChannel(DepartureReminders.CHANNEL_SOON, "Uscita fra poco", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Conto alla rovescia silenzioso negli ultimi minuti prima di uscire"
+            }
+        )
+        val navTo = DepartureReminders.navTarget(r)
+        val navFrom = r.from.takeIf { it != DepartureReminder.FROM_HERE }
+        fun openApp(requestCode: Int, start: Boolean) = PendingIntent.getActivity(
             ctx,
-            DepartureReminders.NOTIFICATION_BASE + r.id,
+            requestCode,
             Intent(ctx, MainActivity::class.java)
-                .putExtra(MainActivity.EXTRA_NAV_TO, r.to)
-                .putExtra(MainActivity.EXTRA_NAV_FROM, r.from.takeIf { it != DepartureReminder.FROM_HERE })
+                .putExtra(MainActivity.EXTRA_NAV_TO, navTo)
+                .putExtra(MainActivity.EXTRA_NAV_FROM, navFrom)
+                .apply { if (start) putExtra(MainActivity.EXTRA_NAV_START, true) }
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = Notification.Builder(ctx, DepartureReminders.CHANNEL)
+        val now = System.currentTimeMillis()
+        val n = Notification.Builder(ctx, if (countdownTo != null) DepartureReminders.CHANNEL_SOON else DepartureReminders.CHANNEL)
             .setSmallIcon(R.drawable.ic_bus_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setCategory(Notification.CATEGORY_REMINDER)
-            .setContentIntent(open)
+            .setContentIntent(openApp(DepartureReminders.NOTIFICATION_BASE + r.id, start = false))
             .apply {
+                if (countdownTo != null) {
+                    // Il sistema aggiorna da solo i minuti che mancano all'uscita.
+                    setUsesChronometer(true)
+                    setChronometerCountDown(true)
+                    setWhen(countdownTo * 1000)
+                    setShowWhen(true)
+                    setOnlyAlertOnce(true)
+                    setTimeoutAfter(maxOf(60_000L, countdownTo * 1000 - now + 5 * 60_000L))
+                    addAction(Notification.Action.Builder(null, "Avvia navigazione",
+                        openApp(DepartureReminders.NOTIFICATION_BASE + 50 + r.id, start = true)).build())
+                } else {
+                    setTimeoutAfter(30 * 60_000L)
+                }
                 if (actions) {
                     // "Avvia navigazione": apre l'app e parte subito col percorso consigliato.
-                    val start = PendingIntent.getActivity(
-                        ctx,
-                        DepartureReminders.NOTIFICATION_BASE + 50 + r.id,
-                        Intent(ctx, MainActivity::class.java)
-                            .putExtra(MainActivity.EXTRA_NAV_TO, r.to)
-                            .putExtra(MainActivity.EXTRA_NAV_FROM, r.from.takeIf { it != DepartureReminder.FROM_HERE })
-                            .putExtra(MainActivity.EXTRA_NAV_START, true)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
-                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                    )
                     val later = PendingIntent.getBroadcast(
                         ctx,
                         DepartureReminders.NOTIFICATION_BASE + 80 + r.id,
@@ -518,12 +614,12 @@ class DepartureReminderWorker(context: Context, params: WorkerParameters) : Coro
                             .putExtra(DepartureReminders.EXTRA_TARGET, target),
                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                     )
-                    addAction(Notification.Action.Builder(null, "Avvia navigazione", start).build())
+                    addAction(Notification.Action.Builder(null, "Avvia navigazione",
+                        openApp(DepartureReminders.NOTIFICATION_BASE + 50 + r.id, start = true)).build())
                     addAction(Notification.Action.Builder(null, "Tra 5 minuti", later).build())
                 }
             }
             .setAutoCancel(true)
-            .setTimeoutAfter(30 * 60_000L)
             .build()
         nm.notify(DepartureReminders.NOTIFICATION_BASE + r.id, n)
     }

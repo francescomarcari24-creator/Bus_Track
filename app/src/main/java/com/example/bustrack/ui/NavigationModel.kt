@@ -392,11 +392,21 @@ class NavigationModel(
                 val origin = _state.value.origin ?: run {
                     _state.update { it.copy(plan = PlanStatus.Locating) }
                     val loc = app.currentLocation()
-                    if (loc == null) {
-                        fail("Non trovo la tua posizione: attiva la localizzazione oppure scegli la partenza.")
-                        return@launch
+                    if (loc != null) {
+                        Place("La tua posizione", null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
+                    } else {
+                        // Nessuna posizione adesso (GPS lento, al chiuso): l'ultima trovata dall'app, se
+                        // è di oggi, col suo orario nel nome perché si veda da dove si parte.
+                        val saved = app.lastSavedLocation()
+                            ?.takeIf { System.currentTimeMillis() - it.timeMs < SAVED_LOCATION_MAX_MS }
+                        if (saved == null) {
+                            fail("Non trovo la tua posizione: attiva la localizzazione oppure scegli la partenza.")
+                            return@launch
+                        }
+                        val hhmm = java.time.Instant.ofEpochMilli(saved.timeMs).atZone(ROME).toLocalTime()
+                            .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+                        Place("La tua posizione delle $hhmm", null, saved.lat, saved.lon, PlaceKind.MY_LOCATION)
                     }
-                    Place("La tua posizione", null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
                 }
                 _state.update { it.copy(plan = PlanStatus.Preparing) }
                 val status = compute(origin, dest, _time.value) { _state.update { it.copy(plan = PlanStatus.Searching) } }
@@ -996,6 +1006,8 @@ class NavigationModel(
     companion object {
         private const val TAG = "BusTrack"
         private val ROME: java.time.ZoneId = java.time.ZoneId.of("Europe/Rome")
+        /** Ultima posizione dell'app usabile come partenza quando adesso non se ne trova una: 6 ore. */
+        private const val SAVED_LOCATION_MAX_MS = 6 * 3600_000L
         /** Entro questa distanza da Casa (o Lavoro) quella meta non si propone. */
         private const val SHORTCUT_NEAR_M = 500.0
 

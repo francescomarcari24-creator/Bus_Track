@@ -75,6 +75,7 @@ class ExitWidget : GlanceAppWidget() {
             if (to == null) Intent(context, SettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             else Intent(context, MainActivity::class.java)
                 .putExtra(MainActivity.EXTRA_NAV_TO, to)
+                .putExtra(MainActivity.EXTRA_NAV_FROM, prefs[KEY_FROM])
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         )
         Column(
@@ -91,6 +92,14 @@ class ExitWidget : GlanceAppWidget() {
                     // Nessun promemoria: orologio, non l'icona di Casa o Lavoro.
                     Image(
                         ImageProvider(R.drawable.ic_schedule),
+                        contentDescription = null,
+                        colorFilter = androidx.glance.ColorFilter.tint(GlanceTheme.colors.primary),
+                        modifier = GlanceModifier.size(24.dp),
+                    )
+                } else if (to != NavShortcuts.HOME && to != NavShortcuts.WORK) {
+                    // Luogo scelto nel promemoria (né Casa né Lavoro).
+                    Image(
+                        ImageProvider(R.drawable.ic_map),
                         contentDescription = null,
                         colorFilter = androidx.glance.ColorFilter.tint(GlanceTheme.colors.primary),
                         modifier = GlanceModifier.size(24.dp),
@@ -129,6 +138,7 @@ class ExitWidget : GlanceAppWidget() {
 
     companion object {
         private val KEY_TO = stringPreferencesKey("to")
+        private val KEY_FROM = stringPreferencesKey("from")
         private val KEY_TITLE = stringPreferencesKey("title")
         private val KEY_DEPARTURE = longPreferencesKey("departure")
         private val KEY_TEXT = stringPreferencesKey("text")
@@ -165,15 +175,16 @@ class ExitWidget : GlanceAppWidget() {
             for (id in ids) {
                 updateAppWidgetState(context, PreferencesGlanceStateDefinition, id) { p ->
                     p.toMutablePreferences().apply {
-                        remove(KEY_DEPARTURE); remove(KEY_ALERT)
+                        remove(KEY_DEPARTURE); remove(KEY_ALERT); remove(KEY_FROM)
                         if (next == null) {
                             remove(KEY_TO)
                             this[KEY_TITLE] = "Prossima uscita"
                             this[KEY_TEXT] = "Nessun promemoria attivo: aggiungine uno in Impostazioni → Promemoria per uscire"
                         } else {
                             val (r, target) = next
-                            this[KEY_TO] = r.to
-                            this[KEY_TITLE] = "${DepartureReminders.placeName(r.to)} entro le ${HHMM.format(Instant.ofEpochSecond(target))} · ${dayLabel(target, now)}"
+                            this[KEY_TO] = DepartureReminders.navTarget(r)
+                            r.from.takeIf { it != com.example.bustrack.navigation.DepartureReminder.FROM_HERE }?.let { this[KEY_FROM] = it }
+                            this[KEY_TITLE] = "${DepartureReminders.destName(r)} entro le ${HHMM.format(Instant.ofEpochSecond(target))} · ${dayLabel(target, now)}"
                             if (plan != null) {
                                 this[KEY_DEPARTURE] = plan.departure
                                 this[KEY_TEXT] = plan.text

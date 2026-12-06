@@ -136,7 +136,7 @@ object AppIntro {
             Feature(WalkIcon, "Navigazione passo passo",
                 "Indicazioni a piedi sulle strade vere e una notifica che ti dice quando uscire e quando scendere. Se cambi strada il percorso si ricalcola da solo; se un ritardo ti fa perdere la coincidenza ti propone un piano B."),
             Feature(Icons.Rounded.Notifications, "Promemoria per uscire",
-                "In Impostazioni scegli dove arrivare, entro che ora e con quanto margine: nei giorni scelti una notifica ti dice quando uscire, calcolata con i ritardi e gli avvisi del momento, con i tasti per avviare il navigatore o farti riavvisare fra 5 minuti. C'è anche il widget «Prossima uscita»."),
+                "In Impostazioni scegli dove arrivare (Casa, Lavoro o un altro luogo), entro che ora e con quanto margine: nei giorni scelti, festivi esclusi se vuoi, una notifica ti dice quando uscire, calcolata con i ritardi e gli avvisi del momento, con i tasti per avviare il navigatore o farti riavvisare fra 5 minuti. C'è anche il widget «Prossima uscita»."),
             Feature(Icons.Rounded.Notifications, "Avviso di arrivo",
                 "Tocca la campanella accanto a un passaggio: una notifica conta i minuti che mancano e suona quando il bus è vicino, anche ad app chiusa."),
             Feature(Icons.Rounded.Warning, "Avvisi di servizio",
@@ -150,6 +150,14 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(18, "1.10.0", "6 dicembre 2026", listOf(
+            ReleaseNote("Promemoria verso qualsiasi luogo", "Oltre a Casa e Lavoro, con «Altro luogo…» puoi scegliere una meta qualsiasi: un indirizzo, una fermata o un luogo cercato o recente."),
+            ReleaseNote("Conto alla rovescia", "Negli ultimi 20 minuti prima di uscire una notifica silenziosa mostra il tempo che manca e l'ora a cui uscire."),
+            ReleaseNote("Niente promemoria nei giorni festivi", "Il promemoria può saltare le feste nazionali, Pasqua, Pasquetta e il 29 giugno (San Pietro e Paolo, Roma)."),
+            ReleaseNote("Se sei in ritardo", "Invece di non dire nulla, il promemoria ti avvisa che sei in ritardo e a che ora arrivi partendo subito."),
+            ReleaseNote("Backup delle impostazioni", "In Impostazioni → Backup puoi salvare in un file preferiti, Casa e Lavoro, promemoria, viaggi frequenti e impostazioni, e ripristinarli su un altro telefono."),
+            ReleaseNote(null, "Senza GPS la scheda Nav parte dall'ultima posizione trovata (delle ultime 6 ore). Avvisi più brevi nelle notifiche e testi delle impostazioni più corti. Corretta una chiusura improvvisa aprendo il navigatore dalla notifica."),
+        )),
         Release(17, "1.9.1", "6 dicembre 2026", listOf(
             ReleaseNote("Tasti nella notifica «Esci adesso»", "«Avvia navigazione» apre il navigatore e parte subito col percorso proposto; «Tra 5 minuti» ripropone l'avviso fra 5 minuti, con il percorso ricalcolato."),
             ReleaseNote("Impostazioni più ordinate", "Le impostazioni sono raccolte in schede con icone: luoghi, promemoria, fermate e avvisi, orari, app. Raggio e minuti di preavviso si scelgono da una barra, le fonti dei dati si aprono a richiesta."),

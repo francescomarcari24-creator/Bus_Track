@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -195,7 +196,7 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
             SettingsRow(
                 "Avviso di arrivo",
                 icon = rememberVectorPainter(Icons.Filled.Notifications),
-                subtitle = "Minuti di preavviso proposti toccando la campanella di un passaggio",
+                subtitle = "Minuti proposti toccando la campanella",
                 below = {
                     val options = AppSettings.THRESHOLD_OPTIONS
                     MultiChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -226,7 +227,7 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
             SettingsRow(
                 "Avvisi sulle tue linee",
                 icon = rememberVectorPainter(Icons.Filled.Warning),
-                subtitle = "Deviazioni e scioperi su linee e fermate preferite (ogni 15 min)",
+                subtitle = "Scioperi e deviazioni sui tuoi preferiti",
                 onClick = { toggleAlerts(!favoriteAlerts) },
                 trailing = { Switch(checked = favoriteAlerts, onCheckedChange = ::toggleAlerts) },
                 below = if (favoriteAlerts && !hasPermission) {
@@ -256,10 +257,7 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
             SettingsRow(
                 "Bus, tram e metro",
                 icon = painterResource(R.drawable.ic_bus),
-                subtitle = if (info == null) "Leggo i dati in uso…" else listOfNotNull(
-                    "Validi fino al ${formatYmd(info.feedEndDate)}",
-                    info.builtAt?.takeIf { it.length >= 10 }?.let { "preparati il ${it.substring(8, 10)}/${it.substring(5, 7)}" },
-                ).joinToString(" · "),
+                subtitle = if (info == null) "Leggo i dati in uso…" else "Validi fino al ${formatYmd(info.feedEndDate)} · Roma Mobilità",
             )
             trainsInfo?.let { t ->
                 RowDivider()
@@ -277,7 +275,7 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
             SettingsRow(
                 "Scarica solo in Wi‑Fi",
                 icon = painterResource(R.drawable.ic_wifi),
-                subtitle = "Se i dati stanno per scadere si scaricano comunque",
+                subtitle = "Tranne se stanno per scadere",
                 onClick = { settings.setGtfsWifiOnly(!wifiOnly) },
                 trailing = { Switch(checked = wifiOnly, onCheckedChange = settings::setGtfsWifiOnly) },
             )
@@ -296,6 +294,7 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
         }
 
         AppVersionSection(onShow)
+        BackupSection()
 
         var sources by remember { mutableStateOf(false) }
         SettingsGroup("Informazioni") {
@@ -356,14 +355,16 @@ private fun FavoritePlaceRow(
 }
 
 /**
- * Scelta di un luogo per Casa o Lavoro: si cerca un indirizzo o una fermata (stessi suggerimenti
- * della scheda Nav) oppure si usa la posizione attuale.
+ * Scelta di un luogo (Casa, Lavoro, meta di un promemoria): si cerca un indirizzo o una fermata
+ * (stessi suggerimenti della scheda Nav), si sceglie fra le mete recenti o, con [allowHere], si usa
+ * la posizione attuale.
  */
 @Composable
-private fun PlacePickerDialog(
+internal fun PlacePickerDialog(
     title: String,
     onPick: (com.example.bustrack.ui.Place) -> Unit,
     onDismiss: () -> Unit,
+    allowHere: Boolean = true,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val nav = remember { com.example.bustrack.ui.NavigationModel.get(context.applicationContext as android.app.Application) }
@@ -391,7 +392,7 @@ private fun PlacePickerDialog(
                     shape = CardCorner,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                TextButton(onClick = {
+                if (allowHere) TextButton(onClick = {
                     scope.launch {
                         busy = true
                         val here = context.currentLocation(maxAgeMs = 60_000, timeoutMs = 10_000)
@@ -400,8 +401,18 @@ private fun PlacePickerDialog(
                     }
                 }) { Text("Usa la posizione attuale") }
                 if (busy) Text("Cerco…", style = MaterialTheme.typography.bodySmall)
+                // Senza testo: mete dei viaggi frequenti e luoghi cercati di recente nella scheda Nav.
+                val suggestions = if (query.trim().length >= 2) results else remember {
+                    val frequent = com.example.bustrack.ui.NavFrequent.get(context).top.value.map { it.to }
+                    val recent = com.example.bustrack.ui.NavRecents.get(context).items.value
+                    (frequent + recent).filter { it.kind != com.example.bustrack.ui.PlaceKind.MY_LOCATION }
+                        .distinctBy { it.name to it.detail }.take(8)
+                }
+                if (query.isBlank() && suggestions.isNotEmpty()) {
+                    Text("Recenti", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                }
                 Column(Modifier.verticalScroll(rememberScrollState()).height(260.dp)) {
-                    results.forEach { p ->
+                    suggestions.forEach { p ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -472,6 +483,62 @@ private fun AppVersionSection(onShow: (com.example.bustrack.ui.AppIntro.Show) ->
             icon = rememberVectorPainter(Icons.Filled.PlayArrow),
             onClick = { onShow(com.example.bustrack.ui.AppIntro.Show.Tour(fromSettings = true)) },
             trailing = { Chevron() },
+        )
+    }
+}
+
+/** Esporta e importa le impostazioni in un file ([Backup]). */
+@Composable
+private fun BackupSection() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var message by remember { mutableStateOf<String?>(null) }
+    var importUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val exportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            message = runCatching { withContext(Dispatchers.IO) { Backup.export(context, uri) } }
+                .fold({ "Salvate ${it.values} voci nel file" }, { "Non riesco a salvare il file: ${it.message}" })
+        }
+    }
+    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri -> importUri = uri }
+    SettingsGroup("Backup", note = message ?: "Preferiti, Casa e Lavoro, promemoria, viaggi frequenti e impostazioni: per cambiare telefono o reinstallare.") {
+        SettingsRow(
+            "Esporta in un file",
+            icon = rememberVectorPainter(Icons.Filled.Share),
+            onClick = {
+                val day = java.time.LocalDate.now().toString()
+                exportLauncher.launch("bustrack-impostazioni-$day.json")
+            },
+        )
+        RowDivider()
+        SettingsRow(
+            "Importa da un file",
+            icon = rememberVectorPainter(Icons.Filled.Refresh),
+            subtitle = "Sostituisce le impostazioni attuali",
+            onClick = { importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+        )
+    }
+    importUri?.let { uri ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { importUri = null },
+            title = { Text("Importare le impostazioni?") },
+            text = { Text("Preferiti, Casa e Lavoro, promemoria, viaggi frequenti e impostazioni di questo telefono saranno sostituiti da quelli del file. Poi l'app si riapre.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    importUri = null
+                    scope.launch {
+                        val result = runCatching { withContext(Dispatchers.IO) { Backup.import(context, uri) } }
+                        result.onSuccess { Backup.restart(context) }
+                            .onFailure { message = it.message ?: "Non riesco a leggere il file." }
+                    }
+                }) { Text("Importa") }
+            },
+            dismissButton = { TextButton(onClick = { importUri = null }) { Text("Annulla") } },
         )
     }
 }

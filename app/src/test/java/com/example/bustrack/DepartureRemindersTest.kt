@@ -14,7 +14,8 @@ class DepartureRemindersTest {
     // Sabato 5 dicembre 2026.
     private fun at(day: Int, h: Int, m: Int) = LocalDateTime.of(2026, 12, day, h, m).atZone(ZoneId.of("Europe/Rome")).toEpochSecond()
     private val weekdays = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
-    private fun reminder(days: Set<DayOfWeek> = weekdays) = DepartureReminder(1, "work", "home", 8 * 60 + 30, days)
+    private fun reminder(days: Set<DayOfWeek> = weekdays, holidays: Boolean = false) =
+        DepartureReminder(1, "work", "home", 8 * 60 + 30, days, skipHolidays = holidays)
 
     @Test
     fun nextOccurrenceSkipsOtherDaysAndDone() {
@@ -31,13 +32,15 @@ class DepartureRemindersTest {
     @Test
     fun stepRechecksThenNotifies() {
         val target = at(7, 8, 30)
-        // Partenza alle 7:55: alle 6:30 si ricalcola alle 7:35, alle 7:40 un minuto prima, alle 7:54 si avvisa.
+        // Partenza alle 7:55: alle 6:30 si ricalcola alle 7:35, poi ogni 5 minuti fino a un minuto prima, alle 7:54 si avvisa.
         assertEquals(Step.Recheck(at(7, 7, 35)), DepartureReminders.step(at(7, 7, 55), at(7, 6, 30), target))
-        assertEquals(Step.Recheck(at(7, 7, 54)), DepartureReminders.step(at(7, 7, 55), at(7, 7, 40), target))
+        assertEquals(Step.Recheck(at(7, 7, 45)), DepartureReminders.step(at(7, 7, 55), at(7, 7, 40), target))
+        assertEquals(Step.Recheck(at(7, 7, 54)), DepartureReminders.step(at(7, 7, 55), at(7, 7, 51), target))
         assertEquals(Step.Notify, DepartureReminders.step(at(7, 7, 55), at(7, 7, 54), target))
-        // Partenza già passata da poco (ritardo del calcolo): si avvisa lo stesso; da più di 10 minuti no.
+        // Partenza già passata da poco (ritardo del calcolo): si avvisa lo stesso; da più di 10 minuti
+        // si avvisa del ritardo.
         assertEquals(Step.Notify, DepartureReminders.step(at(7, 7, 55), at(7, 8, 0), target))
-        assertEquals(Step.Skip, DepartureReminders.step(at(7, 7, 55), at(7, 8, 10), target))
+        assertEquals(Step.Late, DepartureReminders.step(at(7, 7, 55), at(7, 8, 10), target))
         // Nessun percorso: si riprova ogni 15 minuti finché manca più di un'ora all'arrivo...
         assertEquals(Step.Recheck(at(7, 7, 15)), DepartureReminders.step(null, at(7, 7, 0), target))
         assertEquals(Step.Recheck(at(7, 7, 40)), DepartureReminders.step(null, at(7, 7, 25), target))
@@ -70,5 +73,54 @@ class DepartureRemindersTest {
             "nMA alle 02:14 da ALBERONE · arrivo alle 02:59",
             DepartureReminders.journeyText(journey(walk(at(7, 2, 13), at(7, 2, 14), 20), ride("nMA", "ALBERONE", at(7, 2, 14), at(7, 2, 59)))),
         )
+    }
+
+    @Test
+    fun countdownInTheLast20Minutes() {
+        assertEquals(false, DepartureReminders.showCountdown(at(7, 7, 55), at(7, 7, 25)))
+        assertEquals(true, DepartureReminders.showCountdown(at(7, 7, 55), at(7, 7, 35)))
+        assertEquals(true, DepartureReminders.showCountdown(at(7, 7, 55), at(7, 7, 52)))
+        // Negli ultimi 2 minuti c'è già "Esci adesso".
+        assertEquals(false, DepartureReminders.showCountdown(at(7, 7, 55), at(7, 7, 54)))
+    }
+
+    @Test
+    fun holidaysAreSkipped() {
+        // Lunedì 7 già notificato: martedì 8 è l'Immacolata, si passa a mercoledì 9.
+        assertEquals(at(9, 8, 30), DepartureReminders.nextOccurrence(reminder(holidays = true), at(7, 9, 0), done = null))
+        assertEquals(at(8, 8, 30), DepartureReminders.nextOccurrence(reminder(holidays = false), at(7, 9, 0), done = null))
+        // Fine anno: dal 24 dicembre (giovedì) il prossimo feriale non festivo è il 28.
+        assertEquals(at(28, 8, 30), DepartureReminders.nextOccurrence(reminder(holidays = true), at(24, 9, 0), done = null))
+    }
+
+    @Test
+    fun italianHolidays() {
+        assertEquals(java.time.LocalDate.of(2027, 3, 28), com.example.bustrack.navigation.Holidays.easter(2027))
+        assertEquals(java.time.LocalDate.of(2026, 4, 5), com.example.bustrack.navigation.Holidays.easter(2026))
+        assertEquals("Pasquetta", com.example.bustrack.navigation.Holidays.name(java.time.LocalDate.of(2027, 3, 29)))
+        assertEquals("San Pietro e Paolo", com.example.bustrack.navigation.Holidays.name(java.time.LocalDate.of(2027, 6, 29)))
+        assertNull(com.example.bustrack.navigation.Holidays.name(java.time.LocalDate.of(2026, 12, 9)))
+    }
+
+    @Test
+    fun alertTextIsShort() {
+        // Avviso Trenitalia: il titolo elenca le linee, si usa il testo.
+        assertEquals(
+            "FL3: Da lunedì 7 dicembre: lavori tra Roma Ostiense e Roma San Pietro, alcuni treni…",
+            DepartureReminders.alertText(
+                "FL3", "Trenitalia · Linee Roma - Ancona / Viterbo / Pisa / Pescara / Vigna Clara / Velletri",
+                "Da lunedì 7 dicembre: lavori tra Roma Ostiense e Roma San Pietro, alcuni treni sono cancellati o limitati.",
+            ),
+        )
+        assertEquals("451: Deviazione per lavori", DepartureReminders.alertText("451", "Deviazione per lavori", null))
+    }
+
+    @Test
+    fun customPlaceTargetRoundTrips() {
+        val place = com.example.bustrack.ui.Place("Palestra", "Via Appia 1", 41.87, 12.51, com.example.bustrack.ui.PlaceKind.ADDRESS)
+        val r = DepartureReminder(2, DepartureReminder.TO_PLACE, "home", 18 * 60, weekdays, toPlace = place)
+        assertEquals("Palestra", DepartureReminders.destName(r))
+        assertEquals(place, DepartureReminders.placeFromTarget(DepartureReminders.navTarget(r)))
+        assertNull(DepartureReminders.placeFromTarget("work"))
     }
 }

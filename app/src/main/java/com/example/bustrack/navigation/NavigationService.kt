@@ -56,11 +56,26 @@ class NavigationService : Service() {
         val state = nav.state.value
         val now = System.currentTimeMillis() / 1000
         val content = NavNotification.content(state, now)
+        NavNotification.createChannels(this)
         if (content == null || !hasLocationPermission()) {
+            // Avviato con startForegroundService ma la navigazione nel frattempo è finita o cambiata
+            // (es. aperta l'app da una notifica che ne chiede un'altra): Android pretende comunque
+            // startForeground, altrimenti chiude l'app. Notifica provvisoria e subito via.
+            if (!started) {
+                runCatching {
+                    startForeground(
+                        ONGOING_ID,
+                        android.app.Notification.Builder(this, NavNotification.CHANNEL)
+                            .setSmallIcon(com.example.bustrack.R.drawable.ic_bus_notification)
+                            .setContentTitle("Navigazione")
+                            .build(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION,
+                    )
+                }.onFailure { Log.e("BusTrack", "Servizio della navigazione", it) }
+            }
             finish()
             return START_NOT_STICKY
         }
-        NavNotification.createChannels(this)
         try {
             startForeground(
                 ONGOING_ID,

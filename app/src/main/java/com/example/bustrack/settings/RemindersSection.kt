@@ -1,6 +1,8 @@
 package com.example.bustrack.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -63,7 +65,6 @@ internal fun RemindersSection(home: com.example.bustrack.ui.Place?, work: com.ex
     val context = LocalContext.current
     val reminders by remember { DepartureReminders.list(context) }.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<DepartureReminder?>(null) }
-    val canAdd = home != null || work != null
     SettingsGroup(
         "Promemoria per uscire",
         note = "L'app calcola il percorso con i ritardi del momento e ti avvisa quando è ora di uscire per arrivare in tempo.",
@@ -72,12 +73,12 @@ internal fun RemindersSection(home: com.example.bustrack.ui.Place?, work: com.ex
             // Casa o Lavoro rimossi: il promemoria non suona finché il luogo non torna.
             val missing = DepartureReminders.missingPlace(context, r)
             SettingsRow(
-                "${DepartureReminders.placeName(r.to)} entro le ${hhmm(r.arriveMinute)}",
+                "${DepartureReminders.destName(r)} entro le ${hhmm(r.arriveMinute)}",
                 icon = painterResource(R.drawable.ic_schedule),
                 subtitle = missing?.let { "In pausa: imposta di nuovo $it" } ?: listOfNotNull(
                     daysText(r.days),
                     "da ${DepartureReminders.placeName(r.from)}",
-                    r.marginMin.takeIf { it > 0 }?.let { "$it min di margine" },
+                    r.marginMin.takeIf { it > 0 }?.let { "$it min prima" },
                 ).joinToString(" · "),
                 subtitleColor = if (missing != null) MaterialTheme.colorScheme.error else null,
                 onClick = { editing = r },
@@ -88,11 +89,14 @@ internal fun RemindersSection(home: com.example.bustrack.ui.Place?, work: com.ex
         SettingsRow(
             "Aggiungi promemoria",
             icon = rememberVectorPainter(Icons.Filled.Add),
-            subtitle = if (canAdd) null else "Imposta prima Casa o Lavoro qui sopra",
             titleColor = MaterialTheme.colorScheme.primary,
-            enabled = canAdd,
             onClick = {
-                val to = if (work != null) NavShortcuts.WORK else NavShortcuts.HOME
+                // Meta proposta: Lavoro, poi Casa; senza nessuno dei due, un luogo da scegliere.
+                val to = when {
+                    work != null -> NavShortcuts.WORK
+                    home != null -> NavShortcuts.HOME
+                    else -> DepartureReminder.TO_PLACE
+                }
                 editing = DepartureReminder(
                     id = DepartureReminders.nextId(context),
                     to = to,
@@ -131,10 +135,14 @@ private fun ReminderDialog(
     var days by remember { mutableStateOf(initial.days) }
     var minute by remember { mutableStateOf(initial.arriveMinute) }
     var margin by remember { mutableStateOf(initial.marginMin) }
+    var holidays by remember { mutableStateOf(initial.skipHolidays) }
+    var toPlace by remember { mutableStateOf(initial.toPlace) }
     var picking by remember { mutableStateOf(false) }
+    var pickingPlace by remember { mutableStateOf(false) }
     fun available(id: String) = when (id) {
         NavShortcuts.HOME -> hasHome
         NavShortcuts.WORK -> hasWork
+        DepartureReminder.TO_PLACE -> toPlace != null
         else -> true
     }
     AlertDialog(
@@ -155,6 +163,19 @@ private fun ReminderDialog(
                             label = { Text(DepartureReminders.placeName(id)) },
                         )
                     }
+                    // Altra meta: un indirizzo, una fermata o un luogo recente.
+                    FilterChip(
+                        selected = to == DepartureReminder.TO_PLACE,
+                        onClick = { pickingPlace = true },
+                        label = {
+                            Text(
+                                if (to == DepartureReminder.TO_PLACE) toPlace?.name ?: "Altro luogo…" else "Altro luogo…",
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 200.dp),
+                            )
+                        },
+                    )
                 }
                 Text("Partendo da", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -194,12 +215,31 @@ private fun ReminderDialog(
                         )
                     }
                 }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().clickable { holidays = !holidays }.padding(top = 8.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Non nei giorni festivi", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Feste nazionali, Pasqua e Pasquetta, 29 giugno (Roma)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(checked = holidays, onCheckedChange = { holidays = it })
+                }
             }
         },
         confirmButton = {
             TextButton(
                 enabled = days.isNotEmpty() && available(to) && available(from),
-                onClick = { onSave(initial.copy(to = to, from = from, arriveMinute = minute, days = days, marginMin = margin)) },
+                onClick = {
+                    onSave(initial.copy(
+                        to = to, from = from, arriveMinute = minute, days = days, marginMin = margin, skipHolidays = holidays,
+                        toPlace = toPlace.takeIf { to == DepartureReminder.TO_PLACE },
+                    ))
+                },
             ) { Text("Salva") }
         },
         dismissButton = {
@@ -209,6 +249,18 @@ private fun ReminderDialog(
             }
         },
     )
+    if (pickingPlace) {
+        PlacePickerDialog(
+            title = "Arrivare a",
+            onPick = { place ->
+                toPlace = place
+                to = DepartureReminder.TO_PLACE
+                pickingPlace = false
+            },
+            onDismiss = { pickingPlace = false },
+            allowHere = false,
+        )
+    }
     if (picking) {
         // Quadrante in una finestra sua: dentro il promemoria coprirebbe i giorni e ne ruberebbe lo scorrimento.
         val time = rememberTimePickerState(minute / 60, minute % 60, is24Hour = true)
