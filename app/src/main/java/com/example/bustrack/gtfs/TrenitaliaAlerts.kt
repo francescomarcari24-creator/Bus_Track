@@ -1,5 +1,8 @@
 package com.example.bustrack.gtfs
 
+import java.time.LocalDate
+import java.time.ZoneId
+
 /**
  * Avvisi Trenitalia per le linee FL, dall'infomobilità di ViaggiaTreno (frammenti HTML, vedi
  * [ViaggiaTreno.infomobility]). Kotlin puro: testabile senza Android.
@@ -14,15 +17,18 @@ package com.example.bustrack.gtfs
  */
 object TrenitaliaAlerts {
 
-    /** Avvisi del Lazio dalle due pagine (una delle due può mancare). */
-    fun parse(regionalHtml: String?, generalHtml: String?): List<ServiceAlert> {
+    /**
+     * Avvisi del Lazio dalle due pagine (una delle due può mancare). [today] serve a ricavare l'anno
+     * dei periodi, che di solito non lo scrivono.
+     */
+    fun parse(regionalHtml: String?, generalHtml: String?, today: LocalDate = LocalDate.now(ROME)): List<ServiceAlert> {
         val out = ArrayList<ServiceAlert>()
-        regionalHtml?.let { html -> section(html, "INFOLAVORI LAZIO")?.let { out += notices(it) } }
+        regionalHtml?.let { html -> section(html, "INFOLAVORI LAZIO")?.let { out += notices(it, today) } }
         generalHtml?.let { html ->
             for ((title, body) in sections(html)) {
                 when {
                     title.equals("INFORMAZIONI SUL TRASPORTO REGIONALE", ignoreCase = true) ->
-                        regionBlock(body, "LAZIO")?.let { out += notices(it) }
+                        regionBlock(body, "LAZIO")?.let { out += notices(it, today) }
                     title.startsWith("INFOTRENI", ignoreCase = true) -> Unit
                     else -> {
                         // Notizia di circolazione: solo se riguarda una linea FL.
@@ -71,7 +77,7 @@ object TrenitaliaAlerts {
     }
 
     /** Avvisi di un blocco: ogni paragrafo "periodo:" con il titolo che lo precede. */
-    private fun notices(block: String): List<ServiceAlert> {
+    private fun notices(block: String, today: LocalDate): List<ServiceAlert> {
         val paras = paragraphs(block)
         val out = ArrayList<ServiceAlert>()
         var title: String? = null
@@ -80,7 +86,8 @@ object TrenitaliaAlerts {
             val text = plain(p)
             if (text.isEmpty()) continue
             if (PERIOD.containsMatchIn(p) && title != null) {
-                out += alert(title, text, linesOf(title, lazio = true), titleHtml?.let { firstLink(it) } ?: firstLink(p))
+                val period = PERIOD.find(p)?.groupValues?.get(1)?.let { plain(it) }.orEmpty()
+                out += alert(title, text, linesOf(title, lazio = true), titleHtml?.let { firstLink(it) } ?: firstLink(p), periods(period, today))
             } else {
                 title = text
                 titleHtml = p
@@ -89,22 +96,87 @@ object TrenitaliaAlerts {
         return out
     }
 
-    private fun alert(title: String, text: String?, lines: List<String>, url: String?) = ServiceAlert(
+    private fun alert(
+        title: String, text: String?, lines: List<String>, url: String?,
+        periods: List<Pair<Long?, Long?>> = emptyList(),
+    ) = ServiceAlert(
         id = "trenitalia-" + (title + "|" + text).hashCode().toUInt().toString(16),
         header = "Trenitalia · $title",
         description = text,
         routeLabels = lines,
         stopIds = emptyList(),
-        activePeriods = emptyList(),
+        activePeriods = periods,
         url = url,
     )
+
+    // ------------------------------------------------------------------ periodo
+
+    private val ROME: ZoneId = ZoneId.of("Europe/Rome")
+    private val MONTHS = listOf(
+        "gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
+        "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre",
+    )
+    private val TIME = Regex("""\b\d{1,2}[:.]\d{2}\b""")
+    private val TOKEN = Regex("""\p{L}+|\d+""")
+
+    /**
+     * Giorni di validità dal periodo in grassetto (epoch secondi, dall'inizio del primo giorno alla
+     * fine dell'ultimo). Il testo è libero ma regolare:
+     * - "Da lunedì 2 novembre a sabato 12 dicembre", "Da venerdì 4 a lunedì 7 e da venerdì 11 a
+     *   sabato 12 dicembre", "In alcune notti da … a …": intervalli (date a coppie);
+     * - "Nella notte tra martedì 8 e mercoledì 9 dicembre": un intervallo;
+     * - "Nei giorni 7 e 9 dicembre", "Sabato 5 e domenica 6 dicembre": giorni singoli.
+     * L'anno, se manca, è quello che mette la data più vicina a [today]. Se non si riconosce nessuna
+     * data l'elenco è vuoto (avviso sempre valido, come prima).
+     */
+    fun periods(period: String, today: LocalDate): List<Pair<Long?, Long?>> {
+        // Giorni e mesi nell'ordine del testo; il mese vale per i giorni scritti prima di lui.
+        val days = ArrayList<Int>()
+        val dates = ArrayList<LocalDate>()
+        var ranges = false
+        val tokens = TOKEN.findAll(TIME.replace(period.lowercase(), " ")).map { it.value }.toList()
+        var i = 0
+        while (i < tokens.size) {
+            val t = tokens[i]
+            val month = MONTHS.indexOf(t) + 1
+            when {
+                t == "da" || t == "dal" || t == "dalle" || t == "dalla" || t == "tra" -> ranges = true
+                t.all { it.isDigit() } && t.length <= 2 -> t.toInt().takeIf { it in 1..31 }?.let(days::add)
+                month > 0 -> {
+                    val year = tokens.getOrNull(i + 1)?.takeIf { it.length == 4 && it.all(Char::isDigit) }?.toInt()
+                    for (d in days) {
+                        val date = runCatching { LocalDate.of(year ?: today.year, month, d) }.getOrNull() ?: continue
+                        dates += if (year != null) date else nearest(date, today)
+                    }
+                    days.clear()
+                    if (year != null) i++
+                }
+            }
+            i++
+        }
+        if (dates.isEmpty()) return emptyList()
+        fun span(from: LocalDate, to: LocalDate): Pair<Long?, Long?> {
+            val (a, b) = if (to < from) to to from else from to to
+            return a.atStartOfDay(ROME).toEpochSecond() to b.plusDays(1).atStartOfDay(ROME).toEpochSecond() - 1
+        }
+        return if (ranges) {
+            dates.chunked(2).map { span(it.first(), it.last()) }
+        } else {
+            dates.map { span(it, it) }
+        }
+    }
+
+    /** [date] nell'anno prima o dopo, se così è più vicina a [today] (es. "5 gennaio" letto a dicembre). */
+    private fun nearest(date: LocalDate, today: LocalDate): LocalDate =
+        listOf(date.minusYears(1), date, date.plusYears(1))
+            .minBy { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(today, it)) }
 
     // ------------------------------------------------------------------ HTML
 
     private val HEADING = Regex("""<a\b[^>]*class="headingNewsAccordion[^"]*"[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
     private val PARAGRAPH = Regex("""<p\b[^>]*>(.*?)</p>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     /** Paragrafo che comincia col periodo in grassetto seguito da ":" ("<b>Da … dicembre</b>:"). */
-    private val PERIOD = Regex("""^\s*<b>[^<]*</b>\s*:""", RegexOption.IGNORE_CASE)
+    private val PERIOD = Regex("""^\s*<b>([^<]*)</b>\s*:""", RegexOption.IGNORE_CASE)
     private val LINK = Regex("""href="([^"]+)"""", RegexOption.IGNORE_CASE)
     private val BR = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
     private val TAG = Regex("""<[^>]+>""")

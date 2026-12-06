@@ -150,6 +150,9 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(19, "1.10.1", "6 dicembre 2026", listOf(
+            ReleaseNote("Avvisi dei treni nei giorni giusti", "Gli avvisi Trenitalia (lavori, variazioni sulle linee FL) valgono solo nei giorni indicati: un lavoro previsto per una notte della prossima settimana non compare più oggi nei percorsi, nei promemoria e nella scheda Avvisi."),
+        )),
         Release(18, "1.10.0", "6 dicembre 2026", listOf(
             ReleaseNote("Promemoria verso qualsiasi luogo", "Oltre a Casa e Lavoro, con «Altro luogo…» puoi scegliere una meta qualsiasi: un indirizzo, una fermata o un luogo cercato o recente."),
             ReleaseNote("Conto alla rovescia", "Negli ultimi 20 minuti prima di uscire una notifica silenziosa mostra il tempo che manca e l'ora a cui uscire."),
