@@ -1,0 +1,16 @@
+# Fine riga: LF nel repository e nella cartella di lavoro (niente avvisi "LF will be replaced by
+# CRLF" a ogni commit su Windows); solo gli script di Windows restano CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+# File binari: mai convertiti.
+*.png binary
+*.jpg binary
+*.webp binary
+*.jar binary
+*.keystore binary
+*.jks binary
+*.apk binary
+*.db binary
+*.pbf binary
+*.zip binary

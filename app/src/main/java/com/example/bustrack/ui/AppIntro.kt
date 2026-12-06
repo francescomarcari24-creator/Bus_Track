@@ -136,7 +136,7 @@ object AppIntro {
             Feature(WalkIcon, "Navigazione passo passo",
                 "Indicazioni a piedi sulle strade vere e una notifica che ti dice quando uscire e quando scendere. Se cambi strada il percorso si ricalcola da solo; se un ritardo ti fa perdere la coincidenza ti propone un piano B."),
             Feature(Icons.Rounded.Notifications, "Promemoria per uscire",
-                "In Impostazioni scegli dove arrivare, entro che ora e con quanto margine: nei giorni scelti una notifica ti dice quando uscire, calcolata con i ritardi e gli avvisi del momento. C'è anche il widget «Prossima uscita»."),
+                "In Impostazioni scegli dove arrivare, entro che ora e con quanto margine: nei giorni scelti una notifica ti dice quando uscire, calcolata con i ritardi e gli avvisi del momento, con i tasti per avviare il navigatore o farti riavvisare fra 5 minuti. C'è anche il widget «Prossima uscita»."),
             Feature(Icons.Rounded.Notifications, "Avviso di arrivo",
                 "Tocca la campanella accanto a un passaggio: una notifica conta i minuti che mancano e suona quando il bus è vicino, anche ad app chiusa."),
             Feature(Icons.Rounded.Warning, "Avvisi di servizio",
@@ -150,6 +150,13 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(17, "1.9.1", "6 dicembre 2026", listOf(
+            ReleaseNote("Tasti nella notifica «Esci adesso»", "«Avvia navigazione» apre il navigatore e parte subito col percorso proposto; «Tra 5 minuti» ripropone l'avviso fra 5 minuti, con il percorso ricalcolato."),
+            ReleaseNote("Impostazioni più ordinate", "Le impostazioni sono raccolte in schede con icone: luoghi, promemoria, fermate e avvisi, orari, app. Raggio e minuti di preavviso si scelgono da una barra, le fonti dei dati si aprono a richiesta."),
+            ReleaseNote("Promemoria «Dove mi trovo»", "Il promemoria spiega che per usare la posizione ad app chiusa serve il permesso «Consenti sempre» e ha un tasto per darlo. Se la posizione usata è vecchia, la notifica dice di che ora è."),
+            ReleaseNote("Testo più chiaro", "La notifica e il widget partono dal tratto a piedi: «A piedi 11 min fino a Furio Camillo, poi MEA alle 17:55 · arrivo alle 18:23»."),
+            ReleaseNote(null, "Tieni premuto un viaggio frequente per toglierlo dall'elenco. Il widget senza promemoria mostra l'orologio. Con un avviso sulla linea, la notifica mostra prima il percorso e poi l'avviso."),
+        )),
         Release(16, "1.9.0", "6 dicembre 2026", listOf(
             ReleaseNote("Widget «Prossima uscita»", "Sulla schermata del telefono: il prossimo promemoria con l'ora a cui uscire, il primo mezzo e gli eventuali avvisi. Toccandolo parte il navigatore."),
             ReleaseNote("Viaggi frequenti", "Nella scheda Nav, toccando la meta, compaiono i viaggi che fai più spesso (es. «Casa → Lavoro»): un tocco e il percorso è calcolato."),

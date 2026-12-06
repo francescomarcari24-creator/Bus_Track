@@ -87,11 +87,21 @@ class ExitWidget : GlanceAppWidget() {
                 .clickable(open),
         ) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Image(
-                    ImageProvider(if (to == NavShortcuts.HOME) R.drawable.ic_shortcut_home else R.drawable.ic_shortcut_work),
-                    contentDescription = null,
-                    modifier = GlanceModifier.size(24.dp),
-                )
+                if (to == null) {
+                    // Nessun promemoria: orologio, non l'icona di Casa o Lavoro.
+                    Image(
+                        ImageProvider(R.drawable.ic_schedule),
+                        contentDescription = null,
+                        colorFilter = androidx.glance.ColorFilter.tint(GlanceTheme.colors.primary),
+                        modifier = GlanceModifier.size(24.dp),
+                    )
+                } else {
+                    Image(
+                        ImageProvider(if (to == NavShortcuts.HOME) R.drawable.ic_shortcut_home else R.drawable.ic_shortcut_work),
+                        contentDescription = null,
+                        modifier = GlanceModifier.size(24.dp),
+                    )
+                }
                 Spacer(GlanceModifier.width(8.dp))
                 Text(
                     prefs[KEY_TITLE] ?: "Prossima uscita",

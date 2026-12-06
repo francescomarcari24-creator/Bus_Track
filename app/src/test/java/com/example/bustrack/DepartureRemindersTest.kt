@@ -45,4 +45,30 @@ class DepartureRemindersTest {
         assertEquals(Step.NoRoute, DepartureReminders.step(null, at(7, 7, 35), target))
         assertEquals(Step.NoRoute, DepartureReminders.step(null, at(7, 8, 10), target))
     }
+
+    private fun stop(name: String) = com.example.bustrack.gtfs.Stop(name, null, name, 41.9, 12.5)
+    private fun walk(dep: Long, arr: Long, m: Int) =
+        com.example.bustrack.ui.LegView.Walk(dep, arr, m, emptyList(), null, DoubleArray(0), DoubleArray(0))
+    private fun ride(label: String, from: String, dep: Long, arr: Long) =
+        com.example.bustrack.ui.LegView.Ride(dep, arr, "t", "r", label, null, stop(from), stop("Z"), 2, DoubleArray(0), DoubleArray(0))
+    private fun journey(vararg legs: com.example.bustrack.ui.LegView) =
+        com.example.bustrack.ui.JourneyView(
+            legs.toList(), 1, 0,
+            com.example.bustrack.ui.Place("A", null, 41.9, 12.5, com.example.bustrack.ui.PlaceKind.HOME),
+            com.example.bustrack.ui.Place("B", null, 41.9, 12.5, com.example.bustrack.ui.PlaceKind.WORK),
+        )
+
+    @Test
+    fun journeyTextMentionsInitialWalk() {
+        val t0 = at(7, 17, 9)
+        assertEquals(
+            "A piedi 10 min fino a Furio Camillo, poi MEA alle 17:19 · arrivo alle 18:02",
+            DepartureReminders.journeyText(journey(walk(t0, t0 + 600, 750), ride("MEA", "Furio Camillo", t0 + 600, at(7, 18, 2)))),
+        )
+        // Pochi metri a piedi: si dice solo il mezzo.
+        assertEquals(
+            "nMA alle 02:14 da ALBERONE · arrivo alle 02:59",
+            DepartureReminders.journeyText(journey(walk(at(7, 2, 13), at(7, 2, 14), 20), ride("nMA", "ALBERONE", at(7, 2, 14), at(7, 2, 59)))),
+        )
+    }
 }

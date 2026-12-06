@@ -269,11 +269,32 @@ fun BusTrackApp(vm: TransitViewModel = viewModel()) {
         val which = pendingNavTo ?: return@LaunchedEffect
         com.example.bustrack.PendingStopOpen.navTo.value = null
         val settings = com.example.bustrack.settings.AppSettings.get(appContext)
-        val home = which == com.example.bustrack.navigation.NavShortcuts.HOME
-        val place = (if (home) settings.homePlace.value else settings.workPlace.value)
-            ?.let { it.copy(name = if (home) "Casa" else "Lavoro", detail = it.name, kind = if (home) PlaceKind.HOME else PlaceKind.WORK) }
+        fun saved(id: String?): Place? {
+            val home = id == com.example.bustrack.navigation.NavShortcuts.HOME
+            if (!home && id != com.example.bustrack.navigation.NavShortcuts.WORK) return null
+            return (if (home) settings.homePlace.value else settings.workPlace.value)
+                ?.let { it.copy(name = if (home) "Casa" else "Lavoro", detail = it.name, kind = if (home) PlaceKind.HOME else PlaceKind.WORK) }
+        }
+        val place = saved(which)
+        // Partenza indicata (dai promemoria: Casa o Lavoro), altrimenti la posizione attuale.
+        val origin = saved(com.example.bustrack.PendingStopOpen.navFrom.value)
+        com.example.bustrack.PendingStopOpen.navFrom.value = null
         com.example.bustrack.navigation.NavShortcuts.reportUsed(appContext, which)
-        if (place != null) navigateTo(place) else openTab(Tabs.ROUTE)
+        val start = com.example.bustrack.PendingStopOpen.navStart.value
+        com.example.bustrack.PendingStopOpen.navStart.value = false
+        if (place == null) { openTab(Tabs.ROUTE); return@LaunchedEffect }
+        // Con "Avvia navigazione" (notifica di un promemoria) la navigazione parte col primo percorso trovato.
+        if (origin != null) {
+            scrollMemory.routeTo = place.name
+            scrollMemory.routeFrom = origin.name
+            scrollMemory.routeFromOpen = true
+            vm.navigation.route(origin, place, start)
+            openTab(Tabs.ROUTE)
+        } else {
+            scrollMemory.routeTo = place.name
+            vm.navigation.navigateTo(place, start)
+            openTab(Tabs.ROUTE)
+        }
     }
     // Tocco sulla notifica della navigazione: scheda Nav.
     val pendingNav by com.example.bustrack.PendingStopOpen.nav.collectAsStateWithLifecycle()

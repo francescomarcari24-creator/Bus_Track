@@ -246,11 +246,21 @@ class NavigationModel(
     val frequent = NavFrequent.get(app)
 
     /** Viaggio frequente scelto: partenza (o posizione attuale) e meta, poi il calcolo. */
-    fun useTrip(trip: FrequentTrip) {
+    fun useTrip(trip: FrequentTrip) = route(trip.from, trip.to)
+
+    /** Al prossimo calcolo riuscito parte la navigazione col primo percorso ("Avvia navigazione" dei promemoria). */
+    @Volatile private var startWhenReady = false
+
+    /**
+     * Partenza [origin] (null = posizione attuale) e meta [dest], poi il calcolo (chiude un'eventuale
+     * navigazione); con [start] la navigazione parte da sola col primo percorso trovato.
+     */
+    fun route(origin: Place?, dest: Place, start: Boolean = false) {
+        startWhenReady = start
         suggestJob?.cancel()
         _state.update {
             it.copy(
-                origin = trip.from, destination = trip.to,
+                origin = origin, destination = dest, active = null, live = emptyMap(), progress = null, reroute = null,
                 suggestions = emptyList(), suggestField = null, searchingPlaces = false,
             )
         }
@@ -305,7 +315,8 @@ class NavigationModel(
      * Navigazione diretta verso [place] (es. una fermata aperta dalla Home): chiude un'eventuale
      * navigazione in corso, imposta l'arrivo e calcola i percorsi dalla partenza scelta.
      */
-    fun navigateTo(place: Place) {
+    fun navigateTo(place: Place, start: Boolean = false) {
+        startWhenReady = start
         suggestJob?.cancel()
         recents.add(place)
         _state.update {
@@ -327,6 +338,7 @@ class NavigationModel(
     /** Testo scritto in un campo: la scelta fatta prima per quel campo non vale più; nuovi suggerimenti. */
     fun query(field: PlaceField, text: String) {
         suggestJob?.cancel()
+        startWhenReady = false // l'utente cambia il viaggio: niente partenza automatica
         _state.update { s ->
             when (field) {
                 PlaceField.FROM -> if (s.origin?.name != text) s.copy(origin = null) else s
@@ -354,6 +366,7 @@ class NavigationModel(
     /** Luogo scelto da un suggerimento ([place] null = posizione attuale, solo per la partenza). */
     fun choose(field: PlaceField, place: Place?) {
         suggestJob?.cancel()
+        startWhenReady = false // l'utente cambia il viaggio: niente partenza automatica
         place?.let(recents::add)
         _state.update {
             val s = it.copy(suggestions = emptyList(), suggestField = null, searchingPlaces = false)
@@ -388,6 +401,10 @@ class NavigationModel(
                 _state.update { it.copy(plan = PlanStatus.Preparing) }
                 val status = compute(origin, dest, _time.value) { _state.update { it.copy(plan = PlanStatus.Searching) } }
                 _state.update { it.copy(plan = status) }
+                if (startWhenReady) {
+                    startWhenReady = false
+                    (status as? PlanStatus.Ready)?.journeys?.firstOrNull()?.let { startNavigation(it) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

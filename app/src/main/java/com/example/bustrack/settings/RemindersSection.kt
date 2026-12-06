@@ -30,6 +30,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.bustrack.navigation.DepartureReminder
 import com.example.bustrack.navigation.DepartureReminders
 import com.example.bustrack.navigation.NavShortcuts
+import com.example.bustrack.R
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.res.painterResource
 import java.time.DayOfWeek
 
 /** Iniziali dei giorni, da lunedì. */
@@ -58,59 +63,44 @@ internal fun RemindersSection(home: com.example.bustrack.ui.Place?, work: com.ex
     val context = LocalContext.current
     val reminders by remember { DepartureReminders.list(context) }.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<DepartureReminder?>(null) }
-    Text(
-        "L'app calcola il percorso con i ritardi del momento e ti avvisa quando è ora di uscire per arrivare in tempo",
-        style = MaterialTheme.typography.bodyMedium,
-    )
-    reminders.forEach { r ->
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "${DepartureReminders.placeName(r.to)} entro le ${hhmm(r.arriveMinute)}",
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-                Text(
-                    listOfNotNull(
-                        daysText(r.days),
-                        "da ${DepartureReminders.placeName(r.from)}",
-                        r.marginMin.takeIf { it > 0 }?.let { "$it min di margine" },
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // Casa o Lavoro rimossi: il promemoria non suona finché il luogo non torna.
-                DepartureReminders.missingPlace(context, r)?.let { missing ->
-                    Text(
-                        "In pausa: imposta di nuovo $missing qui sopra",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-            }
-            TextButton(onClick = { editing = r }) { Text("Modifica") }
-            Switch(checked = r.enabled, onCheckedChange = { DepartureReminders.save(context, r.copy(enabled = it)) })
-        }
-    }
     val canAdd = home != null || work != null
-    FilledTonalButton(
-        enabled = canAdd,
-        onClick = {
-            val to = if (work != null) NavShortcuts.WORK else NavShortcuts.HOME
-            editing = DepartureReminder(
-                id = DepartureReminders.nextId(context),
-                to = to,
-                from = if (to == NavShortcuts.WORK && home != null) NavShortcuts.HOME else DepartureReminder.FROM_HERE,
-                arriveMinute = if (to == NavShortcuts.WORK) 9 * 60 else 19 * 60,
-                days = WEEKDAYS,
+    SettingsGroup(
+        "Promemoria per uscire",
+        note = "L'app calcola il percorso con i ritardi del momento e ti avvisa quando è ora di uscire per arrivare in tempo.",
+    ) {
+        reminders.forEach { r ->
+            // Casa o Lavoro rimossi: il promemoria non suona finché il luogo non torna.
+            val missing = DepartureReminders.missingPlace(context, r)
+            SettingsRow(
+                "${DepartureReminders.placeName(r.to)} entro le ${hhmm(r.arriveMinute)}",
+                icon = painterResource(R.drawable.ic_schedule),
+                subtitle = missing?.let { "In pausa: imposta di nuovo $it" } ?: listOfNotNull(
+                    daysText(r.days),
+                    "da ${DepartureReminders.placeName(r.from)}",
+                    r.marginMin.takeIf { it > 0 }?.let { "$it min di margine" },
+                ).joinToString(" · "),
+                subtitleColor = if (missing != null) MaterialTheme.colorScheme.error else null,
+                onClick = { editing = r },
+                trailing = { Switch(checked = r.enabled, onCheckedChange = { DepartureReminders.save(context, r.copy(enabled = it)) }) },
             )
-        },
-        modifier = Modifier.padding(top = 8.dp),
-    ) { Text("Aggiungi promemoria") }
-    if (!canAdd) {
-        Text(
-            "Imposta prima Casa o Lavoro qui sopra",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            RowDivider()
+        }
+        SettingsRow(
+            "Aggiungi promemoria",
+            icon = rememberVectorPainter(Icons.Filled.Add),
+            subtitle = if (canAdd) null else "Imposta prima Casa o Lavoro qui sopra",
+            titleColor = MaterialTheme.colorScheme.primary,
+            enabled = canAdd,
+            onClick = {
+                val to = if (work != null) NavShortcuts.WORK else NavShortcuts.HOME
+                editing = DepartureReminder(
+                    id = DepartureReminders.nextId(context),
+                    to = to,
+                    from = if (to == NavShortcuts.WORK && home != null) NavShortcuts.HOME else DepartureReminder.FROM_HERE,
+                    arriveMinute = if (to == NavShortcuts.WORK) 9 * 60 else 19 * 60,
+                    days = WEEKDAYS,
+                )
+            },
         )
     }
     editing?.let { r ->
@@ -177,6 +167,7 @@ private fun ReminderDialog(
                         )
                     }
                 }
+                if (from == DepartureReminder.FROM_HERE) BackgroundLocationHint()
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
                     Text("Entro le", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                     FilledTonalButton(onClick = { picking = true }) {
@@ -231,4 +222,51 @@ private fun ReminderDialog(
             dismissButton = { TextButton(onClick = { picking = false }) { Text("Annulla") } },
         )
     }
+}
+
+/**
+ * "Dove mi trovo": il calcolo parte ad app chiusa, quando Android dà la posizione solo con il
+ * permesso "Consenti sempre"; senza, si usa l'ultima trovata dall'app (anche di ore prima). Spiega
+ * la cosa e porta al permesso: la richiesta di sistema apre direttamente la pagina della posizione;
+ * se manca anche la posizione normale, le impostazioni dell'app.
+ */
+@Composable
+private fun BackgroundLocationHint() {
+    val context = LocalContext.current
+    fun granted(p: String) = context.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    var always by remember { mutableStateOf(granted(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)) }
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { always = it }
+    // Al ritorno dalle impostazioni di Android.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        always = granted(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        onPauseOrDispose { }
+    }
+    if (always) {
+        Text(
+            "Posizione consentita sempre: il percorso parte da dove sei al momento del calcolo.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        return
+    }
+    Text(
+        "Il calcolo parte ad app chiusa: Android dà la tua posizione solo se per Bus Track è su «Consenti sempre». " +
+            "Altrimenti si usa l'ultima trovata quando hai aperto l'app, che può essere vecchia (la notifica ti dirà di che ora è).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 6.dp),
+    )
+    TextButton(onClick = {
+        if (granted(android.Manifest.permission.ACCESS_FINE_LOCATION) || granted(android.Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            launcher.launch(android.Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        } else {
+            context.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.fromParts("package", context.packageName, null))
+            )
+        }
+    }) { Text("Consenti sempre la posizione") }
 }

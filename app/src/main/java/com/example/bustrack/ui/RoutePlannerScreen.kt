@@ -43,6 +43,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -344,6 +345,7 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
                 focusManager.clearFocus()
                 nav.useTrip(trip)
             },
+            onRemoveTrip = nav.frequent::remove,
             shortcuts = if (panelField == PlaceField.TO) shortcuts else emptyList(),
             onPickOnMap = if (panelField == PlaceField.TO) {
                 { focusManager.clearFocus(); pickOnMap() }
@@ -732,6 +734,44 @@ private fun Suggestions(
     }
 }
 
+/** Viaggio frequente: tocco = sceglierlo, pressione lunga = menu con "Rimuovi dai frequenti". */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun FrequentTripRow(t: FrequentTrip, onPick: () -> Unit, onRemove: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(Modifier.combinedClickable(onClick = onPick, onLongClick = { menu = true }, onLongClickLabel = "Rimuovi"))
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            Icon(placeIcon(t.to), contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    t.from?.let { "${it.name} → ${t.to.name}" } ?: "Verso ${t.to.name}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+                Text(
+                    (if (t.from == null) "Dalla tua posizione · " else "") + "${t.count} viaggi · tieni premuto per rimuovere",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        androidx.compose.material3.DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Rimuovi dai frequenti") },
+                onClick = { menu = false; onRemove() },
+            )
+        }
+    }
+}
+
 @Composable
 private fun SuggestionRow(icon: ImageVector, title: String, detail: String?, onClick: () -> Unit) {
     Row(
@@ -941,6 +981,7 @@ private fun NavRecentsPanel(
     /** Viaggi fatti spesso (solo per la meta), sotto Casa · Lavoro · Mappa. */
     trips: List<FrequentTrip>,
     onPickTrip: (FrequentTrip) -> Unit,
+    onRemoveTrip: (FrequentTrip) -> Unit,
     /** Casa e Lavoro (solo per la meta): tasti in cima al pannello, come nella Home. */
     shortcuts: List<Place>,
     /** Tasto "Mappa" accanto a Casa e Lavoro (solo per la meta). */
@@ -982,13 +1023,7 @@ private fun NavRecentsPanel(
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
                     )
-                    trips.forEach { t ->
-                        SuggestionRow(
-                            icon = placeIcon(t.to),
-                            title = t.from?.let { "${it.name} → ${t.to.name}" } ?: "Verso ${t.to.name}",
-                            detail = if (t.from == null) "Dalla tua posizione · ${t.count} viaggi" else "${t.count} viaggi",
-                        ) { onPickTrip(t) }
-                    }
+                    trips.forEach { t -> FrequentTripRow(t, onPick = { onPickTrip(t) }, onRemove = { onRemoveTrip(t) }) }
                 }
                 if (items.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
                     Text(
