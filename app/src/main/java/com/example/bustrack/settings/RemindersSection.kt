@@ -1,0 +1,211 @@
+package com.example.bustrack.settings
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.bustrack.navigation.DepartureReminder
+import com.example.bustrack.navigation.DepartureReminders
+import com.example.bustrack.navigation.NavShortcuts
+import java.time.DayOfWeek
+
+/** Iniziali dei giorni, da lunedì. */
+private val DAY_LETTERS = listOf("L", "M", "M", "G", "V", "S", "D")
+private val WEEKDAYS = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY)
+
+/** "lun–ven", "tutti i giorni", "lun, mer, ven"... */
+internal fun daysText(days: Set<DayOfWeek>): String {
+    val short = listOf("lun", "mar", "mer", "gio", "ven", "sab", "dom")
+    return when {
+        days.size == 7 -> "tutti i giorni"
+        days == WEEKDAYS -> "lun–ven"
+        days == setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY) -> "sab e dom"
+        else -> days.sorted().joinToString(", ") { short[it.value - 1] }
+    }
+}
+
+private fun hhmm(minute: Int) = "%02d:%02d".format(minute / 60, minute % 60)
+
+/**
+ * Impostazioni → "Promemoria per uscire": elenco con interruttore, modifica e rimozione, tasto per
+ * aggiungerne uno. Servono Casa o Lavoro impostati (sono le mete possibili).
+ */
+@Composable
+internal fun RemindersSection(home: com.example.bustrack.ui.Place?, work: com.example.bustrack.ui.Place?) {
+    val context = LocalContext.current
+    val reminders by remember { DepartureReminders.list(context) }.collectAsStateWithLifecycle()
+    var editing by remember { mutableStateOf<DepartureReminder?>(null) }
+    Text(
+        "L'app calcola il percorso con i ritardi del momento e ti avvisa quando è ora di uscire per arrivare in tempo",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    reminders.forEach { r ->
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "${DepartureReminders.placeName(r.to)} entro le ${hhmm(r.arriveMinute)}",
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    "${daysText(r.days)} · da ${DepartureReminders.placeName(r.from)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(onClick = { editing = r }) { Text("Modifica") }
+            Switch(checked = r.enabled, onCheckedChange = { DepartureReminders.save(context, r.copy(enabled = it)) })
+        }
+    }
+    val canAdd = home != null || work != null
+    FilledTonalButton(
+        enabled = canAdd,
+        onClick = {
+            val to = if (work != null) NavShortcuts.WORK else NavShortcuts.HOME
+            editing = DepartureReminder(
+                id = DepartureReminders.nextId(context),
+                to = to,
+                from = if (to == NavShortcuts.WORK && home != null) NavShortcuts.HOME else DepartureReminder.FROM_HERE,
+                arriveMinute = if (to == NavShortcuts.WORK) 9 * 60 else 19 * 60,
+                days = WEEKDAYS,
+            )
+        },
+        modifier = Modifier.padding(top = 8.dp),
+    ) { Text("Aggiungi promemoria") }
+    if (!canAdd) {
+        Text(
+            "Imposta prima Casa o Lavoro qui sopra",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    editing?.let { r ->
+        ReminderDialog(
+            initial = r,
+            isNew = reminders.none { it.id == r.id },
+            hasHome = home != null,
+            hasWork = work != null,
+            onSave = { DepartureReminders.save(context, it); editing = null },
+            onDelete = { DepartureReminders.remove(context, r.id); editing = null },
+            onDismiss = { editing = null },
+        )
+    }
+}
+
+@Composable
+private fun ReminderDialog(
+    initial: DepartureReminder,
+    isNew: Boolean,
+    hasHome: Boolean,
+    hasWork: Boolean,
+    onSave: (DepartureReminder) -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var to by remember { mutableStateOf(initial.to) }
+    var from by remember { mutableStateOf(initial.from) }
+    var days by remember { mutableStateOf(initial.days) }
+    var minute by remember { mutableStateOf(initial.arriveMinute) }
+    var picking by remember { mutableStateOf(false) }
+    fun available(id: String) = when (id) {
+        NavShortcuts.HOME -> hasHome
+        NavShortcuts.WORK -> hasWork
+        else -> true
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Nuovo promemoria" else "Promemoria") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Arrivare a", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(NavShortcuts.HOME, NavShortcuts.WORK).forEach { id ->
+                        FilterChip(
+                            selected = to == id,
+                            enabled = available(id),
+                            onClick = {
+                                to = id
+                                if (from == id) from = DepartureReminder.FROM_HERE
+                            },
+                            label = { Text(DepartureReminders.placeName(id)) },
+                        )
+                    }
+                }
+                Text("Partendo da", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(NavShortcuts.HOME, NavShortcuts.WORK, DepartureReminder.FROM_HERE).filter { it != to }.forEach { id ->
+                        FilterChip(
+                            selected = from == id,
+                            enabled = available(id),
+                            onClick = { from = id },
+                            label = { Text(if (id == DepartureReminder.FROM_HERE) "Dove mi trovo" else DepartureReminders.placeName(id)) },
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 12.dp)) {
+                    Text("Entro le", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    FilledTonalButton(onClick = { picking = true }) {
+                        Text(hhmm(minute), style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+                Text("Nei giorni", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DayOfWeek.entries.forEachIndexed { i, d ->
+                        FilterChip(
+                            selected = d in days,
+                            onClick = { days = if (d in days) days - d else days + d },
+                            label = { Text(DAY_LETTERS[i]) },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = days.isNotEmpty() && available(to) && available(from),
+                onClick = { onSave(initial.copy(to = to, from = from, arriveMinute = minute, days = days)) },
+            ) { Text("Salva") }
+        },
+        dismissButton = {
+            Row {
+                if (!isNew) TextButton(onClick = onDelete) { Text("Elimina") }
+                TextButton(onClick = onDismiss) { Text("Annulla") }
+            }
+        },
+    )
+    if (picking) {
+        // Quadrante in una finestra sua: dentro il promemoria coprirebbe i giorni e ne ruberebbe lo scorrimento.
+        val time = rememberTimePickerState(minute / 60, minute % 60, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { picking = false },
+            title = { Text("Arrivare entro le") },
+            text = { TimePicker(state = time) },
+            confirmButton = {
+                TextButton(onClick = { minute = time.hour * 60 + time.minute; picking = false }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Annulla") } },
+        )
+    }
+}

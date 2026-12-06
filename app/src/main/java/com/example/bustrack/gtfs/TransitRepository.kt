@@ -26,6 +26,8 @@ private const val TRAIN_WINDOW_SECONDS = 3 * 3600L
 private const val TRAIN_LATE_SECONDS = 90 * 60L
 /** Bus Cotral: corse programmate fino a un'ora fa, che il tempo reale può dare ancora in arrivo. */
 private const val COTRAL_LATE_SECONDS = 60 * 60L
+/** Id delle corse mostrate dal sito Cotral ma assenti dall'orario (vedi extraArrivals). */
+const val COTRAL_EXTRA_PREFIX = "cotral-extra|"
 
 class TransitRepository(private val context: Context) {
 
@@ -184,11 +186,19 @@ class TransitRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             val scheduled = db.scheduledArrivals(stopId, now - COTRAL_LATE_SECONDS, now + windowSeconds, limit = 80)
             val code = db.stop(stopId)?.code ?: stopId.removePrefix("CB")
-            val live = runCatching { CotralRealtime.passes(code) }
+            var live = runCatching { CotralRealtime.passes(code) }
                 .onFailure { Log.w(TAG, "Tempo reale Cotral non disponibile: ${it.message}") }
+            // La pagina senza nessuna scheda è uguale per "nessun bus" e per una pagina che l'app non sa
+            // più leggere: se nei prossimi 90 minuti c'erano almeno 3 corse in orario non si mostra
+            // come tempo reale (meglio "programmato" che un tempo reale vuoto e sbagliato).
+            if (live.getOrNull()?.isEmpty() == true && scheduled.count { it.time in now..now + 90 * 60 } >= 3) {
+                Log.w(TAG, "Sito Cotral: nessuna scheda a $code ma ${scheduled.count { it.time in now..now + 90 * 60 }} corse in orario: pagina cambiata?")
+                live = Result.failure(IOException("nessuna scheda"))
+            }
             val arrivals = live.getOrNull()?.let { passes ->
                 val last = db.endingAt(scheduled.map { it.tripId }, passes.mapNotNull { p -> p.destinationCode?.let { "CB$it" } })
-                CotralRealtime.apply(scheduled, passes) { last[it] }
+                val applied = CotralRealtime.apply(scheduled, passes) { last[it] }
+                applied + extraArrivals(db, stopId, CotralRealtime.extras(scheduled, passes, { last[it] }, now), now)
             } ?: scheduled
             StopArrivals(
                 // Solo i passaggi non ancora avvenuti (all'orario previsto se c'è il tempo reale).
@@ -196,6 +206,27 @@ class TransitRepository(private val context: Context) {
                     .sortedBy { it.time }.take(60),
                 realtimeAvailable = live.isSuccess,
                 feedTimestamp = null,
+            )
+        }
+
+    /**
+     * Corse del sito Cotral che non sono nell'orario: senza linea (la pagina non la scrive), con il
+     * capolinea preso dal nome della sua palina e un id stabile tra un aggiornamento e l'altro.
+     */
+    private fun extraArrivals(db: GtfsStaticDb, stopId: String, passes: List<CotralRealtime.Pass>, now: Long): List<Arrival> =
+        passes.mapNotNull { p ->
+            val time = CotralRealtime.expectedEpoch(p, now) ?: return@mapNotNull null
+            val dest = p.destinationCode?.let { db.stop("CB$it")?.name }
+            Arrival(
+                tripId = "$COTRAL_EXTRA_PREFIX$stopId|${p.scheduled}|${p.destinationCode}",
+                routeId = null,
+                routeLabel = "Cotral",
+                headsign = dest?.let { "$it · corsa non in orario" } ?: "Corsa non in orario",
+                stopId = stopId,
+                time = time,
+                delaySeconds = if (p.live) CotralRealtime.delayOf(p).toInt() else null,
+                vehicleId = p.busNumber,
+                isRealtime = p.live,
             )
         }
 

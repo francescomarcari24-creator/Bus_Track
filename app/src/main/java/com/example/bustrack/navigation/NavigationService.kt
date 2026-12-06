@@ -133,6 +133,14 @@ class NavigationService : Service() {
      */
     private fun alerts(s: NavigationState, now: Long) {
         val journey = s.active ?: return
+        // Piano B: coincidenza a rischio per i ritardi (una volta per rischio).
+        s.planB?.let { b ->
+            if (fired.add("${journey.key}|planB|${b.key}")) {
+                val text = b.reason + ". " + (b.journey?.let { "Piano B: arrivo alle ${hhmm(it.arrival)}. Apri per sceglierlo." }
+                    ?: "Nessuna alternativa trovata.")
+                notify(ALERT_ID, NavNotification.alert(this, ALERT_ID, "Rischi di perdere il ${b.missedLabel}", text))
+            }
+        }
         val p = s.progress
         val legIdx = p?.leg ?: journey.legs.indexOfFirst { it.arrival > now }.takeIf { it >= 0 } ?: return
         val key = journey.key
@@ -199,4 +207,7 @@ class NavigationService : Service() {
                 .onFailure { Log.e("BusTrack", "Avvio del servizio della navigazione", it) }
         }
     }
+
+    private fun hhmm(epoch: Long) =
+        java.time.Instant.ofEpochSecond(epoch).atZone(java.time.ZoneId.of("Europe/Rome")).toLocalTime().toString().take(5)
 }

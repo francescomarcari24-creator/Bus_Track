@@ -901,7 +901,10 @@ private fun ArrivalRow(a: Arrival, watched: Boolean, onWatch: () -> Unit, onClic
                 } ?: " · live"
             }
             // Bus Cotral: numero del bus, dal sito di Cotral.
-            val bus = a.vehicleId?.takeIf { a.routeId?.let { com.example.bustrack.gtfs.isCotralBusRouteId(it) } == true }
+            val bus = a.vehicleId?.takeIf {
+                a.routeId?.let { com.example.bustrack.gtfs.isCotralBusRouteId(it) } == true ||
+                    a.tripId.startsWith(com.example.bustrack.gtfs.COTRAL_EXTRA_PREFIX)
+            }
                 ?.let { " · bus $it" }.orEmpty()
             Text(
                 HHMM.format(Instant.ofEpochSecond(a.time)) + status + bus,

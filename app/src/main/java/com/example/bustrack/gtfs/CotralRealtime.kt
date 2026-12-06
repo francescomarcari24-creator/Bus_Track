@@ -73,28 +73,69 @@ object CotralRealtime {
      * non è uno dei capolinea delle schede: allora la corsa non si abbina).
      */
     fun apply(scheduled: List<Arrival>, passes: List<Pass>, lastStopOf: (String) -> String?): List<Arrival> {
+        val matched = match(scheduled, passes, lastStopOf)
+        return scheduled.mapIndexed { i, a ->
+            val p = matched[i] ?: return@mapIndexed a
+            if (!p.live) return@mapIndexed a.copy(vehicleId = p.busNumber)
+            val scheduledMinute = a.time - a.time % 60
+            val delay = delayOf(p)
+            a.copy(time = scheduledMinute + delay, delaySeconds = delay.toInt(), isRealtime = true, vehicleId = p.busNumber)
+        }
+    }
+
+    /**
+     * Corse che il sito mostra ma che non sono nell'orario pubblicato (es. corse aggiunte): schede non
+     * abbinate a nessuna corsa di [scheduled] e senza nessuna corsa programmata allo stesso minuto (±1),
+     * qualunque sia il capolinea, così una corsa abbinata male non compare due volte. [now]: per dare
+     * la data all'orario "HH:MM" (quella che lo rende più vicino ad adesso).
+     */
+    fun extras(scheduled: List<Arrival>, passes: List<Pass>, lastStopOf: (String) -> String?, now: Long): List<Pass> {
+        val used = match(scheduled, passes, lastStopOf).values.toSet()
+        val minutes = scheduled.map { Instant.ofEpochSecond(it.time).atZone(ROME).toLocalTime() }
+        return passes.filter { p ->
+            if (p in used) return@filter false
+            val t = runCatching { LocalTime.parse(p.scheduled) }.getOrNull() ?: return@filter false
+            minutes.none { minutesBetween(it.withSecond(0).withNano(0), t) <= 1 }
+        }
+    }
+
+    /** Orario previsto (epoch secondi) di una scheda: orario programmato, nel giorno più vicino a [now], più il ritardo. */
+    fun expectedEpoch(p: Pass, now: Long): Long? {
+        val t = runCatching { LocalTime.parse(p.scheduled) }.getOrNull() ?: return null
+        val today = Instant.ofEpochSecond(now).atZone(ROME).toLocalDate()
+        val epoch = listOf(today.minusDays(1), today, today.plusDays(1))
+            .map { it.atTime(t).atZone(ROME).toEpochSecond() }
+            .minBy { abs(it - now) }
+        return epoch + delayOf(p)
+    }
+
+    /** Ritardo della scheda in secondi: previsto meno programmato (al minuto, come li scrive Cotral). */
+    fun delayOf(p: Pass): Long {
+        if (!p.live) return 0L
+        val planned = runCatching { LocalTime.parse(p.scheduled) }.getOrNull() ?: return 0L
+        val t = p.expected?.let { runCatching { LocalTime.parse(it) }.getOrNull() } ?: return 0L
+        // Anche a cavallo della mezzanotte.
+        var d = (t.toSecondOfDay() - planned.toSecondOfDay()).toLong()
+        if (d > 12 * 3600) d -= 24 * 3600
+        if (d < -12 * 3600) d += 24 * 3600
+        return d
+    }
+
+    /** Scheda abbinata a ogni corsa di [scheduled] (per indice), con le regole di [apply]. */
+    private fun match(scheduled: List<Arrival>, passes: List<Pass>, lastStopOf: (String) -> String?): Map<Int, Pass> {
         val free = passes.filter { it.live || it.busNumber != null }.toMutableList()
-        return scheduled.map { a ->
+        val out = HashMap<Int, Pass>()
+        scheduled.forEachIndexed { i, a ->
             val minute = Instant.ofEpochSecond(a.time).atZone(ROME).toLocalTime().withSecond(0).withNano(0)
             val last = lastStopOf(a.tripId)?.removePrefix("CB")
             val p = free.firstOrNull { p ->
                 val t = runCatching { LocalTime.parse(p.scheduled) }.getOrNull() ?: return@firstOrNull false
                 minutesBetween(minute, t) <= 1 && (p.destinationCode == null || p.destinationCode.equals(last, ignoreCase = true))
-            } ?: return@map a
+            } ?: return@forEachIndexed
             free -= p
-            if (!p.live) return@map a.copy(vehicleId = p.busNumber)
-            val scheduledMinute = a.time - a.time % 60
-            val planned = LocalTime.parse(p.scheduled)
-            val delay = p.expected?.let { e ->
-                val t = runCatching { LocalTime.parse(e) }.getOrNull() ?: return@let null
-                // Previsto meno programmato (al minuto, come li scrive Cotral), anche a cavallo della mezzanotte.
-                var d = (t.toSecondOfDay() - planned.toSecondOfDay()).toLong()
-                if (d > 12 * 3600) d -= 24 * 3600
-                if (d < -12 * 3600) d += 24 * 3600
-                d
-            } ?: 0L
-            a.copy(time = scheduledMinute + delay, delaySeconds = delay.toInt(), isRealtime = true, vehicleId = p.busNumber)
+            out[i] = p
         }
+        return out
     }
 
     private fun minutesBetween(a: LocalTime, b: LocalTime): Int {

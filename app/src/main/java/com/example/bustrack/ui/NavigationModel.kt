@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import java.util.Locale
 import kotlin.coroutines.resume
 
@@ -117,13 +118,42 @@ data class NavigationState(
     val reroute: RerouteNotice? = null,
     /** Fermata presso cui si trova il mezzo di ogni corsa della navigazione (trip_id → nome), dal feed. */
     val vehicleAt: Map<String, String> = emptyMap(),
+    /** Coincidenza a rischio per i ritardi e alternativa proposta (null: nessun rischio). */
+    val planB: PlanB? = null,
 )
+
+/**
+ * Piano B: con i dati live il mezzo [missedLabel] non si fa più in tempo a prenderlo ([reason]);
+ * [journey] è il viaggio con la stessa prima parte e, dalla fermata del cambio, l'alternativa
+ * migliore (null se non ce n'è). [key] identifica il rischio, per non riproporre lo stesso.
+ */
+data class PlanB(val key: String, val reason: String, val missedLabel: String, val journey: JourneyView?)
 
 /**
  * Tratto in corso ([leg], indice in [JourneyView.legs]); se a piedi, metri che mancano alla sua fine;
  * se in mezzo, indice in [LegView.Ride.stops] della fermata più vicina (non si torna indietro).
  */
 data class NavProgress(val leg: Int, val remainingMeters: Int?, val rideStop: Int? = null)
+
+/**
+ * Prossimo cambio a rischio dal tratto [from] in poi: (indice del mezzo prima, indice del mezzo dopo,
+ * arrivo previsto del primo) se l'arrivo previsto più i tratti a piedi in mezzo (o [minTransferSec]
+ * se si cambia alla stessa fermata, come nel calcolo dei percorsi) supera la partenza prevista del
+ * secondo, ma con gli orari programmati bastava. [live]: orari live
+ * per "tripId|stopId". Si guarda solo il primo cambio ancora da fare.
+ */
+fun connectionRisk(legs: List<LegView>, from: Int, live: Map<String, Long>, minTransferSec: Long = 60): Triple<Int, Int, Long>? {
+    val i = (from until legs.size).firstOrNull { legs[it] is LegView.Ride } ?: return null
+    val j = (i + 1 until legs.size).firstOrNull { legs[it] is LegView.Ride } ?: return null
+    val a = legs[i] as LegView.Ride
+    val b = legs[j] as LegView.Ride
+    val walk = (i + 1 until j).sumOf { legs[it].arrival - legs[it].departure }
+    val need = walk + if (j == i + 1) minTransferSec else 0
+    val arrA = live["${a.tripId}|${a.to.id}"] ?: a.arrival
+    val depB = live["${b.tripId}|${b.from.id}"] ?: b.departure
+    val plannedOk = a.arrival + need <= b.departure + 30
+    return if (plannedOk && arrA + need > depB) Triple(i, j, arrA) else null
+}
 
 /**
  * Quando viaggiare: adesso, in partenza a un'ora data o in arrivo entro un'ora data ([epoch], epoch
@@ -352,6 +382,14 @@ class NavigationModel(
         }
     }
 
+    /**
+     * Percorso consigliato da [origin] a [dest] per arrivare entro [epoch] (promemoria per uscire):
+     * quello che parte più tardi, con i dati live se l'arrivo è entro qualche ora.
+     */
+    suspend fun journeyArrivingBy(origin: Place, dest: Place, epoch: Long): JourneyView? =
+        (compute(origin, dest, TimeChoice(TimeChoice.Mode.ARRIVE, epoch)) as? PlanStatus.Ready)?.journeys
+            ?.filter { it.arrival <= epoch }?.maxByOrNull { it.departure }
+
     /** Percorso consigliato da [origin] a [dest] in partenza adesso (per il widget "Verso casa"). */
     suspend fun bestJourney(origin: Place, dest: Place): JourneyView? =
         (compute(origin, dest) as? PlanStatus.Ready)?.journeys?.firstOrNull()
@@ -487,10 +525,26 @@ class NavigationModel(
 
     fun startNavigation(journey: JourneyView) {
         offRouteFixes = 0
-        _state.update { it.copy(active = journey, live = emptyMap(), progress = null, reroute = null) }
+        planBKey = null
+        _state.update { it.copy(active = journey, live = emptyMap(), progress = null, reroute = null, planB = null) }
     }
 
-    fun stopNavigation() = _state.update { it.copy(active = null, live = emptyMap(), progress = null, reroute = null) }
+    fun stopNavigation() {
+        planBKey = null
+        _state.update { it.copy(active = null, live = emptyMap(), progress = null, reroute = null, planB = null) }
+    }
+
+    /** Usa il piano B proposto: stessa prima parte del viaggio, poi l'alternativa. */
+    fun usePlanB() {
+        val now = System.currentTimeMillis() / 1000
+        _state.update { s ->
+            val alt = s.planB?.journey ?: return@update s
+            s.copy(active = alt, planB = null, reroute = RerouteNotice(now, "piano B, coincidenza col ${s.planB.missedLabel} persa"))
+        }
+    }
+
+    /** Ignora il piano B (non si ripropone per lo stesso rischio). */
+    fun dismissPlanB() = _state.update { it.copy(planB = null) }
 
     // ---- Posizione durante il viaggio e ricalcolo ----
 
@@ -568,11 +622,12 @@ class NavigationModel(
             try {
                 val origin = Place("La tua posizione", null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
                 val best = (compute(origin, journey.destination) as? PlanStatus.Ready)?.journeys?.firstOrNull() ?: return@launch
+                planBKey = null
                 _state.update {
                     if (it.active === journey) {
                         it.copy(
                             active = best, live = emptyMap(), progress = null,
-                            reroute = RerouteNotice(System.currentTimeMillis() / 1000, reason),
+                            reroute = RerouteNotice(System.currentTimeMillis() / 1000, reason), planB = null,
                         )
                     } else it
                 }
@@ -610,8 +665,63 @@ class NavigationModel(
             .mapNotNull { v -> v.currentStopName?.let { v.tripId!! to it } }
             .toMap()
         _state.update { if (it.active === journey) it.copy(live = live, vehicleAt = vehicleAt) else it }
+        checkConnections(journey, live)
         return snapshot?.feedTimestamp
     }
+
+    /** Rischio per cui si è già calcolato (o ignorato) il piano B. */
+    @Volatile private var planBKey: String? = null
+
+    /**
+     * Coincidenze a rischio: per il prossimo cambio ancora da fare, arrivo previsto del mezzo (live se
+     * c'è) più i tratti a piedi del cambio e un minuto, contro la partenza prevista del mezzo dopo.
+     * Se non basta più si calcola il piano B dalla fermata di discesa all'ora di arrivo prevista.
+     */
+    private fun checkConnections(journey: JourneyView, live: Map<String, Long>) {
+        val now = System.currentTimeMillis() / 1000
+        val legs = journey.legs
+        val from = _state.value.progress?.leg ?: legs.indexOfFirst { it.arrival > now }.takeIf { it >= 0 } ?: return
+        val risk = connectionRisk(legs, from, live)
+        if (risk == null) {
+            if (_state.value.planB != null) _state.update { if (it.active === journey) it.copy(planB = null) else it }
+            planBKey = null
+            return
+        }
+        val (i, j, arrA) = risk
+        val a = legs[i] as LegView.Ride
+        val b = legs[j] as LegView.Ride
+        val key = "${a.tripId}|${b.tripId}"
+        if (key == planBKey) return
+        planBKey = key
+        val depB = live["${b.tripId}|${b.from.id}"] ?: b.departure
+        val reason = "Il ${a.label} arriva a ${a.to.name} alle ${hhmm(arrA)} e il ${b.label} parte alle ${hhmm(depB)}"
+        Log.i(TAG, "Coincidenza a rischio: $reason")
+        scope.launch {
+            val origin = Place(a.to.name, null, a.to.lat, a.to.lon, PlaceKind.STOP)
+            val alt = runCatching {
+                (compute(origin, journey.destination, TimeChoice(TimeChoice.Mode.DEPART, arrA)) as? PlanStatus.Ready)?.journeys?.firstOrNull()
+            }.getOrNull()
+            // Se il calcolo fa ancora prendere lo stesso mezzo, la coincidenza è ancora possibile.
+            if (alt != null && alt.legs.any { it is LegView.Ride && it.tripId == b.tripId }) return@launch
+            val combined = alt?.let {
+                // Il tratto a piedi nullo all'inizio (si parte dalla fermata stessa) non serve.
+                val rest = it.legs.dropWhile { l -> l is LegView.Walk && l.meters < 15 }
+                val prefix = legs.take(i + 1)
+                JourneyView(
+                    legs = prefix + rest,
+                    rides = prefix.count { l -> l is LegView.Ride } + it.rides,
+                    walkMeters = prefix.sumOf { l -> (l as? LegView.Walk)?.meters ?: 0 } + rest.sumOf { l -> (l as? LegView.Walk)?.meters ?: 0 },
+                    origin = journey.origin,
+                    destination = journey.destination,
+                )
+            }
+            _state.update {
+                if (it.active === journey && planBKey == key) it.copy(planB = PlanB(key, reason, b.label, combined)) else it
+            }
+        }
+    }
+
+    private fun hhmm(epoch: Long) = java.time.Instant.ofEpochSecond(epoch).atZone(ROME).toLocalTime().toString().take(5)
 
     /** Ultimi orari dei treni: per quali corse, quando (ms), orari. */
     private var trainTimesCache: Triple<List<String>, Long, Map<String, Long>>? = null
@@ -648,7 +758,15 @@ class NavigationModel(
      * Orari live dei tratti in bus Cotral: passaggio previsto alla palina di salita (sito Cotral) e,
      * con lo stesso ritardo, alla discesa. Al massimo ogni minuto; se il sito non risponde restano gli ultimi.
      */
-    private suspend fun cotralRideTimes(rides: List<LegView.Ride>): Map<String, Long> {
+    private suspend fun cotralRideTimes(rides: List<LegView.Ride>): Map<String, Long> = cotralLock.withLock {
+        // Un aggiornamento alla volta: due richieste ravvicinate (schermata e servizio della
+        // navigazione) aspettano la prima e ne riusano il risultato invece di riscaricare le paline.
+        cotralRideTimesLocked(rides)
+    }
+
+    private val cotralLock = kotlinx.coroutines.sync.Mutex()
+
+    private suspend fun cotralRideTimesLocked(rides: List<LegView.Ride>): Map<String, Long> {
         val cotral = rides.filter { com.example.bustrack.gtfs.isCotralBusRouteId(it.routeId) }
         if (cotral.isEmpty()) return emptyMap()
         val nowMs = System.currentTimeMillis()

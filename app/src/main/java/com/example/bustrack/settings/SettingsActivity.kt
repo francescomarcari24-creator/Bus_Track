@@ -134,6 +134,9 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
             )
         }
 
+        Section("Promemoria per uscire")
+        RemindersSection(home, work)
+
         Section("Fermate vicine")
         Text("Raggio di ricerca", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

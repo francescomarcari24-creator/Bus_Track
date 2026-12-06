@@ -1,0 +1,33 @@
+# Controllo giornaliero della pagina "Bus in tempo reale" del sito Cotral, da cui l'app prende il
+# tempo reale dei bus Cotral: se Cotral la cambia, il test fallisce e GitHub manda un'email.
+# Ogni mattina alle 8:00 UTC (9 o 10 a Roma), quando ai capolinea ci sono sempre corse.
+name: Sito Cotral
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Lettura della pagina del tempo reale
+        env:
+          COTRAL_SITE_CHECK: "1"
+        run: |
+          chmod +x gradlew
+          status=0
+          ./gradlew :app:testDebugUnitTest --tests com.example.bustrack.CotralSiteCheck -i > log.txt 2>&1 || status=$?
+          grep -E "f[0-9]+: |CotralSiteCheck|AssertionError" log.txt || true
+          exit $status

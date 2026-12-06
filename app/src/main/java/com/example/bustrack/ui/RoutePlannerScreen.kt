@@ -257,7 +257,10 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
                 }
                 when {
                     active != null -> CompositionLocalProvider(LocalRouteAlerts provides alerts) {
-                        NavigationSteps(active, state.live, vehicles, state.progress, state.reroute)
+                        NavigationSteps(
+                            active, state.live, vehicles, state.progress, state.reroute,
+                            planB = state.planB, onUsePlanB = nav::usePlanB, onDismissPlanB = nav::dismissPlanB,
+                        )
                     }
                     focused != null ->
                         Suggestions(
@@ -995,6 +998,9 @@ private fun NavigationSteps(
     vehicles: List<VehiclePosition>,
     progress: NavProgress?,
     reroute: RerouteNotice?,
+    planB: PlanB? = null,
+    onUsePlanB: () -> Unit = {},
+    onDismissPlanB: () -> Unit = {},
 ) {
     val now = rememberNow()
     val lastRide = j.legs.lastOrNull { it is LegView.Ride } as LegView.Ride?
@@ -1042,6 +1048,7 @@ private fun NavigationSteps(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                planB?.let { PlanBCard(it, j.arrival + shift, onUsePlanB, onDismissPlanB) }
                 reroute?.let {
                     Text(
                         "Percorso ricalcolato alle ${hhmm(it.at)}: ${it.reason}",
@@ -1545,6 +1552,36 @@ private fun DestinationAndOrigin(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Coincidenza a rischio: motivo, arrivo col piano B (o nessuna alternativa) e tasti Usa / Ignora. */
+@Composable
+private fun PlanBCard(p: PlanB, currentArrival: Long, onUse: () -> Unit, onDismiss: () -> Unit) {
+    Surface(
+        shape = CardCorner,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+    ) {
+        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
+            Text("Rischi di perdere il ${p.missedLabel}", style = MaterialTheme.typography.titleMedium)
+            Text(p.reason + ".", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 4.dp))
+            val alt = p.journey
+            Text(
+                if (alt == null) "Nessuna alternativa trovata: prova comunque, il mezzo potrebbe aspettare."
+                else "Piano B: arrivo alle ${hhmm(alt.arrival)}" +
+                    (if (alt.arrival > currentArrival) " invece delle ${hhmm(currentArrival)}" else "") +
+                    " · " + alt.legs.filterIsInstance<LegView.Ride>().joinToString(" › ") { it.label },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("Ignora") }
+                if (alt != null) TextButton(onClick = onUse) { Text("Usa il piano B") }
             }
         }
     }

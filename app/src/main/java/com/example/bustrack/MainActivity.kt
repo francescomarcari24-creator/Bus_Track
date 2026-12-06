@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
         GtfsUpdateWorker.schedule(this)
         // Controllo giornaliero di nuove versioni dell'app, anche senza aprirla (notifica una volta per versione).
         com.example.bustrack.update.AppUpdateWorker.schedule(this)
+        // Sveglie dei promemoria per uscire (se l'app è stata aggiornata o il telefono riavviato).
+        com.example.bustrack.navigation.DepartureReminders.reschedule(this)
         setContent {
             BusTrackTheme {
                 var shown by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(intro) }

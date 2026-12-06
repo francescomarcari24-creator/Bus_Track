@@ -94,19 +94,27 @@ object AppIntro {
     fun pending(context: Context): Show? {
         val info = installed(context)
         val current = info.longVersionCode.toInt()
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val seen = prefs.getInt(KEY_SEEN, -1)
+        val seen = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_SEEN, -1)
+        val show = decide(seen, current, freshInstall = info.firstInstallTime == info.lastUpdateTime)
+        // Aggiornamento senza novità da mostrare: si segna come visto.
+        if (show == null && seen < current) markSeen(context)
+        return show
+    }
+
+    /**
+     * Regola (pura, testata): [seen] = ultimo versionCode visto (-1 mai), [current] = installato,
+     * [freshInstall] = installata e mai aggiornata.
+     * - già visto: niente;
+     * - mai vista e appena installata: tutte le funzioni;
+     * - aggiornamento: le novità delle versioni dopo l'ultima vista; da una versione precedente a
+     *   questa schermata (mai vista ma aggiornata) solo quelle della versione installata;
+     * - nessuna novità per quelle versioni: niente.
+     */
+    fun decide(seen: Int, current: Int, freshInstall: Boolean, releases: List<Release> = RELEASES): Show? {
         if (seen >= current) return null
-        // Mai aperta e appena installata (non aggiornata): tutte le funzioni.
-        if (seen == -1 && info.firstInstallTime == info.lastUpdateTime) return Show.Tour()
-        // Aggiornamento: le novità delle versioni dopo l'ultima vista. Da una versione precedente a
-        // questa schermata (nessuna vista salvata) solo quelle della versione installata.
-        val news = RELEASES.filter { it.code <= current && (if (seen == -1) it.code == current else it.code > seen) }
-        if (news.isEmpty()) {
-            markSeen(context)
-            return null
-        }
-        return Show.News(news)
+        if (seen == -1 && freshInstall) return Show.Tour()
+        val news = releases.filter { it.code <= current && (if (seen == -1) it.code == current else it.code > seen) }
+        return if (news.isEmpty()) null else Show.News(news)
     }
 
     /** Presentazione o novità viste: non si mostrano più fino al prossimo aggiornamento. */
@@ -126,7 +134,9 @@ object AppIntro {
             Feature(DirectionsGlyph, "Navigatore",
                 "Percorsi con bus, tram, metro, treni regionali FL, Roma-Lido, Roma-Viterbo e bus Cotral, calcolati con i ritardi del momento. Scegli quando partire o entro quando arrivare e le tue preferenze: meno cambi, meno strada a piedi, niente scale."),
             Feature(WalkIcon, "Navigazione passo passo",
-                "Indicazioni a piedi sulle strade vere e una notifica che ti dice quando uscire e quando scendere. Se cambi strada il percorso si ricalcola da solo."),
+                "Indicazioni a piedi sulle strade vere e una notifica che ti dice quando uscire e quando scendere. Se cambi strada il percorso si ricalcola da solo; se un ritardo ti fa perdere la coincidenza ti propone un piano B."),
+            Feature(Icons.Rounded.Notifications, "Promemoria per uscire",
+                "In Impostazioni scegli dove arrivare e entro che ora: nei giorni scelti una notifica ti dice quando uscire, calcolata con i ritardi del momento."),
             Feature(Icons.Rounded.Notifications, "Avviso di arrivo",
                 "Tocca la campanella accanto a un passaggio: una notifica conta i minuti che mancano e suona quando il bus è vicino, anche ad app chiusa."),
             Feature(Icons.Rounded.Warning, "Avvisi di servizio",
@@ -140,6 +150,12 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(15, "1.8.0", "6 dicembre 2026", listOf(
+            ReleaseNote("Promemoria per uscire", "In Impostazioni → «Promemoria per uscire» scegli la meta (Casa o Lavoro), da dove parti, entro che ora arrivare e in quali giorni: l'app calcola il percorso con i ritardi del momento e ti manda «Esci adesso» quando è ora. Toccando la notifica parte il navigatore."),
+            ReleaseNote("Piano B durante il viaggio", "Se un ritardo ti fa perdere la coincidenza successiva, il navigatore ti avvisa e propone subito un'alternativa dalla fermata del cambio: puoi usarla con un tocco o ignorarla."),
+            ReleaseNote("Bus Cotral", "Alla palina compaiono anche le corse che il sito Cotral mostra ma che non sono nell'orario («corsa non in orario»). Se il sito non risponde come dovrebbe restano gli orari programmati."),
+            ReleaseNote(null, "Durante la navigazione il tempo reale Cotral non viene più scaricato due volte."),
+        )),
         Release(14, "1.7.0", "6 dicembre 2026", listOf(
             ReleaseNote("Presentazione delle funzioni", "Al primo avvio una pagina mostra tutto quello che l'app sa fare."),
             ReleaseNote("Novità a ogni aggiornamento", "Dopo un aggiornamento compaiono le novità della nuova versione, come in questa pagina."),

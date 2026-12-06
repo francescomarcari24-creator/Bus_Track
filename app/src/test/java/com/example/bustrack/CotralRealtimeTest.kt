@@ -63,4 +63,30 @@ class CotralRealtimeTest {
         // Nessuna scheda: resta programmato.
         assertFalse(out[3].isRealtime); assertNull(out[3].vehicleId)
     }
+
+    @Test
+    fun extrasAreCardsWithoutAnyScheduledTrip() {
+        val passes = listOf(
+            CotralRealtime.Pass("21:35", "6610", "f10921", live = true, expected = "21:41"), // abbinata
+            CotralRealtime.Pass("21:36", "7001", "f999", live = true, expected = null),     // stesso minuto ±1: no
+            CotralRealtime.Pass("23:06", "7018", "f00018", live = true, expected = "23:10"), // corsa in più
+            CotralRealtime.Pass("23:20", null, "f5890", live = false, expected = null),      // in più, senza tempo reale
+        )
+        val scheduled = listOf(arrival("a", at(21, 35)))
+        val extras = CotralRealtime.extras(scheduled, passes, { "CBf10921" }, now = at(21, 0))
+        assertEquals(listOf("23:06", "23:20"), extras.map { it.scheduled })
+        assertEquals(at(23, 10), CotralRealtime.expectedEpoch(extras[0], at(21, 0)))
+        assertEquals(240L, CotralRealtime.delayOf(extras[0]))
+        assertEquals(at(23, 20), CotralRealtime.expectedEpoch(extras[1], at(21, 0)))
+        assertEquals(0L, CotralRealtime.delayOf(extras[1]))
+    }
+
+    @Test
+    fun expectedEpochPicksNearestDay() {
+        // Alle 23:50 una corsa delle 00:10 è di domani; alle 00:10 una delle 23:55 è di ieri.
+        val p = CotralRealtime.Pass("00:10", null, "f1", live = false, expected = null)
+        assertEquals(at(23, 50) + 20 * 60, CotralRealtime.expectedEpoch(p, at(23, 50)))
+        val q = CotralRealtime.Pass("23:55", null, "f1", live = false, expected = null)
+        assertEquals(at(0, 10) - 15 * 60, CotralRealtime.expectedEpoch(q, at(0, 10)))
+    }
 }
