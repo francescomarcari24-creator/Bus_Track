@@ -70,12 +70,15 @@ class AppSettings private constructor(context: Context) {
         _homePlace.value = place
         writePlace(KEY_HOME, place)
         com.example.bustrack.navigation.NavShortcuts.update(appContext, place, _workPlace.value)
+        // Promemoria che usano Casa: in pausa se è stata rimossa, di nuovo attivi se torna.
+        com.example.bustrack.navigation.DepartureReminders.reschedule(appContext)
     }
 
     fun setWorkPlace(place: com.example.bustrack.ui.Place?) {
         _workPlace.value = place
         writePlace(KEY_WORK, place)
         com.example.bustrack.navigation.NavShortcuts.update(appContext, _homePlace.value, place)
+        com.example.bustrack.navigation.DepartureReminders.reschedule(appContext)
     }
 
     private val appContext = context.applicationContext

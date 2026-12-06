@@ -64,6 +64,18 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/stop_widget_info" />
         </receiver>
+        <!-- Widget "Prossima uscita": prossimo promemoria per uscire. -->
+        <receiver
+            android:name=".widget.ExitWidgetReceiver"
+            android:exported="true"
+            android:label="@string/exit_widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/exit_widget_info" />
+        </receiver>
         <!-- Widget "Verso casa": prossimo percorso verso Casa o Lavoro. -->
         <receiver
             android:name=".widget.NavWidgetReceiver"

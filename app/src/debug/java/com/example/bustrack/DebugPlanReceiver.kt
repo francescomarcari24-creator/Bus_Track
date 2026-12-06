@@ -17,6 +17,8 @@ import java.time.ZoneId
  * Facoltativo `--el at <epoch secondi>`: partenza a quell'ora invece che adesso; con `--ez arriveBy true`
  * arrivo entro quell'ora. `--ez noTrains true` esclude i treni FL.
  * `--ez nav true`: come il navigatore dell'app, partenza adesso con i dati live (anche Cotral), e orari live della navigazione.
+ *   Con `--ei planBDelay 600` il primo mezzo risulta in ritardo di 600 s (prova del piano B), con `--ez keep true`
+ *   la navigazione resta aperta nella scheda Nav; `--ez nav true --ez stop true` la chiude.
  * `--ez noCotral true` esclude i bus Cotral. Per provare i dati live dei treni:
  * `--es trainDelays 12345:20,12347:5` (numero del treno: minuti di ritardo), `--es cancelledTrains 12349`.
  * `--ez cotralUpdate true`: solo aggiornamento forzato degli orari delle ferrovie Cotral; `--ez cotralBusUpdate true`
@@ -62,6 +64,7 @@ class DebugPlanReceiver : BroadcastReceiver() {
                     // Come il navigatore dell'app (partenza adesso, dati live di bus, treni e Cotral), poi
                     // gli orari live della navigazione per il viaggio consigliato.
                     val nav = com.example.bustrack.ui.NavigationModel.get(context.applicationContext as android.app.Application)
+                    if (intent.getBooleanExtra("stop", false)) { nav.debugDelaySec = 0; nav.stopNavigation(); return@Thread }
                     fun place(lat: String, lon: String) = com.example.bustrack.ui.Place(
                         "punto", null, intent.getFloatExtra(lat, 0f).toDouble(), intent.getFloatExtra(lon, 0f).toDouble(),
                         com.example.bustrack.ui.PlaceKind.entries.first(),
@@ -73,10 +76,19 @@ class DebugPlanReceiver : BroadcastReceiver() {
                         Log.i("BusTrack", "PLAN nav: ${fmt.format(java.time.Instant.ofEpochSecond(j.departure))} → ${fmt.format(java.time.Instant.ofEpochSecond(j.arrival))}")
                         for (l in j.legs) if (l is com.example.bustrack.ui.LegView.Ride) Log.i("BusTrack",
                             "PLAN   ${l.label} ${l.tripId}: ${l.from.name} ${fmt.format(java.time.Instant.ofEpochSecond(l.departure))} → ${l.to.name} ${fmt.format(java.time.Instant.ofEpochSecond(l.arrival))}")
-                        nav.startNavigation(j)
+                        nav.startNavigation(j, record = false)
+                        // `--ei planBDelay 600`: ritardo finto (secondi) del primo mezzo per provare il piano B;
+                        // con `--ez keep true` la navigazione resta aperta nell'app (scheda Nav).
+                        nav.debugDelaySec = intent.getIntExtra("planBDelay", 0).toLong()
                         nav.refreshLive()
                         Log.i("BusTrack", "PLAN nav live: " + nav.state.value.live.entries.joinToString { "${it.key}=${fmt.format(java.time.Instant.ofEpochSecond(it.value))}" })
-                        nav.stopNavigation()
+                        if (nav.debugDelaySec > 0) {
+                            // Il piano B si calcola in background: un attimo di attesa per il log.
+                            kotlinx.coroutines.delay(8_000)
+                            val b = nav.state.value.planB
+                            Log.i("BusTrack", "PLAN piano B: ${b?.reason} → ${b?.journey?.let { fmt.format(java.time.Instant.ofEpochSecond(it.arrival)) } ?: "nessuna alternativa"}")
+                        }
+                        if (!intent.getBooleanExtra("keep", false)) { nav.debugDelaySec = 0; nav.stopNavigation() }
                     }
                     return@Thread
                 }

@@ -324,6 +324,7 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
         // Ricerche recenti: pannello che sale dal campo selezionato (vuoto), come quello che scende
         // dalla barra di ricerca della Home; toccando una voce la si sceglie.
         val recents by nav.recents.items.collectAsStateWithLifecycle()
+        val trips by nav.frequent.top.collectAsStateWithLifecycle()
         val fieldText = when (focused) {
             PlaceField.FROM -> from
             PlaceField.TO -> to
@@ -336,6 +337,13 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
             visible = active == null && panelField != null && fieldText.isBlank() &&
                 (recents.isNotEmpty() || panelField == PlaceField.TO) && !inPreview,
             items = recents,
+            trips = if (panelField == PlaceField.TO) trips else emptyList(),
+            onPickTrip = { trip ->
+                to = trip.to.name
+                if (trip.from != null) { from = trip.from.name; fromOpen = true } else { from = ""; fromOpen = false }
+                focusManager.clearFocus()
+                nav.useTrip(trip)
+            },
             shortcuts = if (panelField == PlaceField.TO) shortcuts else emptyList(),
             onPickOnMap = if (panelField == PlaceField.TO) {
                 { focusManager.clearFocus(); pickOnMap() }
@@ -930,6 +938,9 @@ private fun JourneyCard(j: JourneyView, now: Long, onClick: () -> Unit) {
 private fun NavRecentsPanel(
     visible: Boolean,
     items: List<Place>,
+    /** Viaggi fatti spesso (solo per la meta), sotto Casa · Lavoro · Mappa. */
+    trips: List<FrequentTrip>,
+    onPickTrip: (FrequentTrip) -> Unit,
     /** Casa e Lavoro (solo per la meta): tasti in cima al pannello, come nella Home. */
     shortcuts: List<Place>,
     /** Tasto "Mappa" accanto a Casa e Lavoro (solo per la meta). */
@@ -963,6 +974,21 @@ private fun NavRecentsPanel(
                         onPickOnMap = onPickOnMap,
                         modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
                     )
+                }
+                if (trips.isNotEmpty()) {
+                    Text(
+                        "Viaggi frequenti",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp),
+                    )
+                    trips.forEach { t ->
+                        SuggestionRow(
+                            icon = placeIcon(t.to),
+                            title = t.from?.let { "${it.name} → ${t.to.name}" } ?: "Verso ${t.to.name}",
+                            detail = if (t.from == null) "Dalla tua posizione · ${t.count} viaggi" else "${t.count} viaggi",
+                        ) { onPickTrip(t) }
+                    }
                 }
                 if (items.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 16.dp)) {
                     Text(
@@ -1579,9 +1605,23 @@ private fun PlanBCard(p: PlanB, currentArrival: Long, onUse: () -> Unit, onDismi
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(top = 8.dp),
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onDismiss) { Text("Ignora") }
-                if (alt != null) TextButton(onClick = onUse) { Text("Usa il piano B") }
+            // Colori del riquadro (l'azzurro dei tasti normali si legge male sul rosso).
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
+                ) { Text("Ignora") }
+                if (alt != null) androidx.compose.material3.Button(
+                    onClick = onUse,
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) { Text("Usa il piano B") }
             }
         }
     }

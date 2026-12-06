@@ -4,4 +4,6 @@
     <string name="stop_widget_description">Prossimi passaggi a una fermata preferita</string>
     <string name="nav_widget_name">Verso casa</string>
     <string name="nav_widget_description">Il prossimo percorso verso casa o verso il lavoro</string>
+    <string name="exit_widget_name">Prossima uscita</string>
+    <string name="exit_widget_description">Quando uscire per il prossimo promemoria</string>
 </resources>

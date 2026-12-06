@@ -22,6 +22,7 @@ class StopWidgetWorker(context: Context, params: WorkerParameters) : CoroutineWo
     override suspend fun doWork(): Result {
         runCatching { StopWidget.refresh(applicationContext) }
         runCatching { NavWidget.refresh(applicationContext) }
+        runCatching { ExitWidget.refresh(applicationContext) }
         return Result.success()
     }
 
@@ -52,10 +53,10 @@ class StopWidgetWorker(context: Context, params: WorkerParameters) : CoroutineWo
             if (anyWidget(context)) runNow(context)
         }
 
-        /** C'è almeno un widget dell'app (fermata o "Verso casa") sulla schermata principale. */
+        /** C'è almeno un widget dell'app (fermata, "Verso casa" o "Prossima uscita") sulla schermata principale. */
         fun anyWidget(context: Context): Boolean {
             val manager = android.appwidget.AppWidgetManager.getInstance(context)
-            return listOf(StopWidgetReceiver::class.java, NavWidgetReceiver::class.java).any {
+            return listOf(StopWidgetReceiver::class.java, NavWidgetReceiver::class.java, ExitWidgetReceiver::class.java).any {
                 manager.getAppWidgetIds(android.content.ComponentName(context, it)).isNotEmpty()
             }
         }

@@ -136,13 +136,13 @@ object AppIntro {
             Feature(WalkIcon, "Navigazione passo passo",
                 "Indicazioni a piedi sulle strade vere e una notifica che ti dice quando uscire e quando scendere. Se cambi strada il percorso si ricalcola da solo; se un ritardo ti fa perdere la coincidenza ti propone un piano B."),
             Feature(Icons.Rounded.Notifications, "Promemoria per uscire",
-                "In Impostazioni scegli dove arrivare e entro che ora: nei giorni scelti una notifica ti dice quando uscire, calcolata con i ritardi del momento."),
+                "In Impostazioni scegli dove arrivare, entro che ora e con quanto margine: nei giorni scelti una notifica ti dice quando uscire, calcolata con i ritardi e gli avvisi del momento. C'è anche il widget «Prossima uscita»."),
             Feature(Icons.Rounded.Notifications, "Avviso di arrivo",
                 "Tocca la campanella accanto a un passaggio: una notifica conta i minuti che mancano e suona quando il bus è vicino, anche ad app chiusa."),
             Feature(Icons.Rounded.Warning, "Avvisi di servizio",
                 "Deviazioni, scioperi e lavori di Roma Mobilità e Trenitalia, con quelli delle tue linee in cima. Ti arriva una notifica quando ne esce uno nuovo sui tuoi preferiti."),
             Feature(Icons.Rounded.Home, "Casa, Lavoro e widget",
-                "Imposta Casa e Lavoro per partire con un tocco, anche tenendo premuta l'icona dell'app. Sulla schermata del telefono puoi aggiungere i widget «Prossimi passaggi» e «Verso casa»."),
+                "Imposta Casa e Lavoro per partire con un tocco, anche tenendo premuta l'icona dell'app; i viaggi che fai spesso compaiono nella scheda Nav. Sulla schermata del telefono puoi aggiungere i widget «Prossimi passaggi» e «Verso casa»."),
             Feature(Icons.Rounded.Refresh, "Sempre aggiornata",
                 "Orari e fermate si aggiornano da soli ogni giorno dalle fonti ufficiali e funzionano anche senza rete. Quando esce una nuova versione l'app te lo dice."),
         )
@@ -150,6 +150,13 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(16, "1.9.0", "6 dicembre 2026", listOf(
+            ReleaseNote("Widget «Prossima uscita»", "Sulla schermata del telefono: il prossimo promemoria con l'ora a cui uscire, il primo mezzo e gli eventuali avvisi. Toccandolo parte il navigatore."),
+            ReleaseNote("Viaggi frequenti", "Nella scheda Nav, toccando la meta, compaiono i viaggi che fai più spesso (es. «Casa → Lavoro»): un tocco e il percorso è calcolato."),
+            ReleaseNote("Promemoria con margine", "Puoi chiedere di arrivare 5, 10 o 15 minuti prima dell'ora scelta."),
+            ReleaseNote("Scioperi e deviazioni", "Se un avviso di servizio riguarda una linea o una fermata del percorso del promemoria, l'app ti fa uscire 10 minuti prima e te lo dice nella notifica."),
+            ReleaseNote(null, "Se non c'è nessun percorso per arrivare in tempo, il promemoria te lo dice. Se rimuovi Casa o Lavoro, i promemoria che li usano vanno in pausa. Tasti del piano B più leggibili."),
+        )),
         Release(15, "1.8.0", "6 dicembre 2026", listOf(
             ReleaseNote("Promemoria per uscire", "In Impostazioni → «Promemoria per uscire» scegli la meta (Casa o Lavoro), da dove parti, entro che ora arrivare e in quali giorni: l'app calcola il percorso con i ritardi del momento e ti manda «Esci adesso» quando è ora. Toccando la notifica parte il navigatore."),
             ReleaseNote("Piano B durante il viaggio", "Se un ritardo ti fa perdere la coincidenza successiva, il navigatore ti avvisa e propone subito un'alternativa dalla fermata del cambio: puoi usarla con un tocco o ignorarla."),

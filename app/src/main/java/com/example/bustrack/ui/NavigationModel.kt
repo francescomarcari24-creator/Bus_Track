@@ -242,6 +242,21 @@ class NavigationModel(
     /** Ultimi luoghi scelti (pannello "Ricerche recenti" dei campi). */
     val recents = NavRecents.get(app)
 
+    /** Viaggi fatti spesso (proposti nel pannello della meta). */
+    val frequent = NavFrequent.get(app)
+
+    /** Viaggio frequente scelto: partenza (o posizione attuale) e meta, poi il calcolo. */
+    fun useTrip(trip: FrequentTrip) {
+        suggestJob?.cancel()
+        _state.update {
+            it.copy(
+                origin = trip.from, destination = trip.to,
+                suggestions = emptyList(), suggestField = null, searchingPlaces = false,
+            )
+        }
+        plan()
+    }
+
     private val _shortcuts = MutableStateFlow<List<Place>>(emptyList())
     /**
      * Casa e Lavoro da proporre come mete: quelli impostati, tranne quello entro 500 m dalla
@@ -523,7 +538,8 @@ class NavigationModel(
 
     private fun fail(message: String) = _state.update { it.copy(plan = PlanStatus.Failed(message)) }
 
-    fun startNavigation(journey: JourneyView) {
+    fun startNavigation(journey: JourneyView, record: Boolean = true) {
+        if (record) frequent.record(journey.origin, journey.destination)
         offRouteFixes = 0
         planBKey = null
         _state.update { it.copy(active = journey, live = emptyMap(), progress = null, reroute = null, planB = null) }
@@ -653,12 +669,17 @@ class NavigationModel(
         val snapshot = runCatching { repo.tripUpdates() }.getOrNull()
         val trainTimes = trainRideTimes(rides)
         val cotral = cotralRideTimes(rides)
-        if (snapshot == null && trainTimes.isEmpty() && cotral.isEmpty()) return null
+        if (snapshot == null && trainTimes.isEmpty() && cotral.isEmpty() && debugDelaySec == 0L) return null
         val wanted = rides.flatMap { listOf("${it.tripId}|${it.from.id}", "${it.tripId}|${it.to.id}") }.toSet()
-        val live = snapshot?.items.orEmpty().asSequence()
+        var live = snapshot?.items.orEmpty().asSequence()
             .map { "${it.tripId}|${it.stopId}" to it.time }
             .filter { it.first in wanted }
             .toMap() + trainTimes + cotral
+        // Solo per le prove (DebugPlanReceiver): primo mezzo in ritardo finto, per vedere il piano B.
+        if (debugDelaySec > 0) rides.first().let { r ->
+            val key = "${r.tripId}|${r.to.id}"
+            live = live + (key to (live[key] ?: r.arrival) + debugDelaySec)
+        }
         val trips = rides.mapTo(HashSet()) { it.tripId }
         val vehicleAt = runCatching { repo.vehiclePositions() }.getOrNull()?.items.orEmpty()
             .filter { it.tripId in trips }
@@ -668,6 +689,9 @@ class NavigationModel(
         checkConnections(journey, live)
         return snapshot?.feedTimestamp
     }
+
+    /** Ritardo finto del primo mezzo (secondi), solo per provare il piano B dalla build di prova. */
+    @Volatile var debugDelaySec = 0L
 
     /** Rischio per cui si è già calcolato (o ignorato) il piano B. */
     @Volatile private var planBKey: String? = null

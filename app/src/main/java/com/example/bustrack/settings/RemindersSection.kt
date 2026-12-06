@@ -70,10 +70,22 @@ internal fun RemindersSection(home: com.example.bustrack.ui.Place?, work: com.ex
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Text(
-                    "${daysText(r.days)} · da ${DepartureReminders.placeName(r.from)}",
+                    listOfNotNull(
+                        daysText(r.days),
+                        "da ${DepartureReminders.placeName(r.from)}",
+                        r.marginMin.takeIf { it > 0 }?.let { "$it min di margine" },
+                    ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Casa o Lavoro rimossi: il promemoria non suona finché il luogo non torna.
+                DepartureReminders.missingPlace(context, r)?.let { missing ->
+                    Text(
+                        "In pausa: imposta di nuovo $missing qui sopra",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
             TextButton(onClick = { editing = r }) { Text("Modifica") }
             Switch(checked = r.enabled, onCheckedChange = { DepartureReminders.save(context, r.copy(enabled = it)) })
@@ -128,6 +140,7 @@ private fun ReminderDialog(
     var from by remember { mutableStateOf(initial.from) }
     var days by remember { mutableStateOf(initial.days) }
     var minute by remember { mutableStateOf(initial.arriveMinute) }
+    var margin by remember { mutableStateOf(initial.marginMin) }
     var picking by remember { mutableStateOf(false) }
     fun available(id: String) = when (id) {
         NavShortcuts.HOME -> hasHome
@@ -170,6 +183,16 @@ private fun ReminderDialog(
                         Text(hhmm(minute), style = MaterialTheme.typography.titleLarge)
                     }
                 }
+                Text("Margine", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0, 5, 10, 15).forEach { m ->
+                        FilterChip(
+                            selected = margin == m,
+                            onClick = { margin = m },
+                            label = { Text(if (m == 0) "Nessuno" else "$m min") },
+                        )
+                    }
+                }
                 Text("Nei giorni", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     DayOfWeek.entries.forEachIndexed { i, d ->
@@ -185,7 +208,7 @@ private fun ReminderDialog(
         confirmButton = {
             TextButton(
                 enabled = days.isNotEmpty() && available(to) && available(from),
-                onClick = { onSave(initial.copy(to = to, from = from, arriveMinute = minute, days = days)) },
+                onClick = { onSave(initial.copy(to = to, from = from, arriveMinute = minute, days = days, marginMin = margin)) },
             ) { Text("Salva") }
         },
         dismissButton = {

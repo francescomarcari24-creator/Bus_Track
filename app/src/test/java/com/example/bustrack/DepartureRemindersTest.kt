@@ -38,8 +38,11 @@ class DepartureRemindersTest {
         // Partenza già passata da poco (ritardo del calcolo): si avvisa lo stesso; da più di 10 minuti no.
         assertEquals(Step.Notify, DepartureReminders.step(at(7, 7, 55), at(7, 8, 0), target))
         assertEquals(Step.Skip, DepartureReminders.step(at(7, 7, 55), at(7, 8, 10), target))
-        // Nessun percorso: si riprova più tardi finché manca più di mezz'ora.
+        // Nessun percorso: si riprova ogni 15 minuti finché manca più di un'ora all'arrivo...
         assertEquals(Step.Recheck(at(7, 7, 15)), DepartureReminders.step(null, at(7, 7, 0), target))
-        assertEquals(Step.Skip, DepartureReminders.step(null, at(7, 8, 10), target))
+        assertEquals(Step.Recheck(at(7, 7, 40)), DepartureReminders.step(null, at(7, 7, 25), target))
+        // ...poi si avvisa che non c'è.
+        assertEquals(Step.NoRoute, DepartureReminders.step(null, at(7, 7, 35), target))
+        assertEquals(Step.NoRoute, DepartureReminders.step(null, at(7, 8, 10), target))
     }
 }
