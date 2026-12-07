@@ -150,6 +150,10 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(21, "1.11.1", "7 dicembre 2026", listOf(
+            ReleaseNote("Bus in partenza dal capolinea", "Se il bus parte dal capolinea con qualche minuto di ritardo, l'app lo mostra in partenza e non più come già passato, negli arrivi e in navigazione."),
+            ReleaseNote("Riepilogo sulla mappa", "In navigazione l'arrivo previsto, le linee e i mezzi live sono in un fumetto sottile sulla mappa, sotto il titolo."),
+        )),
         Release(20, "1.11.0", "7 dicembre 2026", listOf(
             ReleaseNote("«Scendi ora» al momento giusto", "A bordo l'app conta le fermate già raggiunte lungo il percorso del mezzo: non dice più «Scendi ora» quando manca ancora una fermata."),
             ReleaseNote("Aggiorna durante il viaggio", "In navigazione, nella scheda Nav e sulla mappa, un tasto aggiorna subito mezzi e orari live; la scheda Nav mostra l'ora degli ultimi dati."),

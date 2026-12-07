@@ -106,7 +106,7 @@ class TransitRepository(private val context: Context) {
         if (isTrainStationId(stopId)) return trainDeparturesAt(db, stopId, nowEpochSeconds, maxOf(windowSeconds, TRAIN_WINDOW_SECONDS))
         if (isCotralBusStopId(stopId)) return cotralBusArrivalsAt(db, stopId, nowEpochSeconds, maxOf(windowSeconds, TRAIN_WINDOW_SECONDS))
         return withContext(Dispatchers.IO) {
-            val snapshot = runCatching { fetch(RomeFeeds.TRIP_UPDATES) { p.parseTripUpdates(it) } }
+            val snapshot = runCatching { fetch(RomeFeeds.TRIP_UPDATES) { p.parseTripUpdates(it) }.departingAt(nowEpochSeconds) }
             val live = snapshot.map { s ->
                 s.items.filter { it.stopId == stopId && it.time >= nowEpochSeconds - 60 }
             }
@@ -249,7 +249,10 @@ class TransitRepository(private val context: Context) {
     /** Previsioni live di tutte le corse (feed TripUpdates), per seguire i mezzi di una navigazione. */
     suspend fun tripUpdates(): RealtimeSnapshot<Arrival> {
         val p = parser()
-        return withContext(Dispatchers.IO) { fetch(RomeFeeds.TRIP_UPDATES) { p.parseTripUpdates(it) } }
+        // Bus fermi al capolinea in ritardo: partono adesso (vedi [Arrival.departingAt]).
+        return withContext(Dispatchers.IO) {
+            fetch(RomeFeeds.TRIP_UPDATES) { p.parseTripUpdates(it) }.departingAt(System.currentTimeMillis() / 1000)
+        }
     }
 
     suspend fun vehiclePositions(): RealtimeSnapshot<VehiclePosition> {

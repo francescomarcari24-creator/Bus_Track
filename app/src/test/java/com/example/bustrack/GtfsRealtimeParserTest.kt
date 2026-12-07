@@ -1,6 +1,8 @@
 package com.example.bustrack
 
+import com.example.bustrack.gtfs.Arrival
 import com.example.bustrack.gtfs.GtfsRealtimeParser
+import com.example.bustrack.gtfs.departingAt
 import com.example.bustrack.gtfs.Route
 import com.example.bustrack.gtfs.StaticLookup
 import com.example.bustrack.gtfs.Stop
@@ -67,5 +69,29 @@ class GtfsRealtimeParserTest {
         assertTrue(texts.none { text -> text.any { it.code in 0x80..0x9F } })
         assertTrue(snapshot.items.any { it.header == "“Corri al Tiburtino”" })
         assertTrue(texts.any { "nell’area" in it })
+    }
+
+    @Test
+    fun tripUpdates_markTerminusDepartures() {
+        val snapshot = fixture("rome_rtgtfs_trip_updates_feed.pb").use(parser::parseTripUpdates)
+        // Corse non ancora partite: la prima fermata è nel feed, ed è la prima della corsa.
+        val terminus = snapshot.items.filter { it.atTerminus }
+        assertTrue(terminus.isNotEmpty())
+        // Ogni corsa ha al più un capolinea per giorno di servizio.
+        assertTrue(terminus.size <= snapshot.items.distinctBy { it.tripId }.size * 2)
+    }
+
+    @Test
+    fun departingAt_keepsWaitingBusAtTerminus() {
+        val now = 1_000_000L
+        val waiting = Arrival("t", null, "64", null, "s", time = now - 40, delaySeconds = 300, vehicleId = null, atTerminus = true)
+        // Fermo al capolinea in ritardo: parte adesso, con il ritardo aggiornato.
+        assertEquals(now, waiting.departingAt(now).time)
+        assertEquals(340, waiting.departingAt(now).delaySeconds)
+        // Partenza futura o fermata successiva: invariata.
+        assertEquals(now + 60, waiting.copy(time = now + 60).departingAt(now).time)
+        assertEquals(now - 40, waiting.copy(atTerminus = false).departingAt(now).time)
+        // Troppo vecchia per essere un bus in attesa.
+        assertEquals(now - 3600, waiting.copy(time = now - 3600).departingAt(now).time)
     }
 }

@@ -128,7 +128,29 @@ data class Arrival(
     val platform: String? = null,
     /** Treni FL: corsa soppressa secondo ViaggiaTreno. */
     val cancelled: Boolean = false,
+    /**
+     * Partenza dal capolinea (prima fermata della corsa) ancora nel feed live: il bus non è partito.
+     * Roma Mobilità toglie le fermate già passate, ma finché il bus aspetta al capolinea in ritardo
+     * ne dà la partenza "adesso" (poche decine di secondi fa): vedi [departingAt].
+     */
+    val atTerminus: Boolean = false,
 )
+
+/** Oltre questo ritardo sull'orario del feed, una partenza dal capolinea non si considera più in attesa. */
+const val TERMINUS_WAIT_MAX_SECONDS = 15 * 60L
+
+/**
+ * Bus ancora fermo al capolinea con la partenza prevista già trascorsa: parte "adesso", non è
+ * passato (prima lo si toglieva dagli arrivi o lo si dava per perso appena partiva in ritardo).
+ */
+fun Arrival.departingAt(now: Long): Arrival =
+    if (atTerminus && time < now && time >= now - TERMINUS_WAIT_MAX_SECONDS)
+        copy(time = now, delaySeconds = delaySeconds?.plus((now - time).toInt()))
+    else this
+
+/** [departingAt] per tutte le previsioni del feed. */
+fun RealtimeSnapshot<Arrival>.departingAt(now: Long): RealtimeSnapshot<Arrival> =
+    copy(items = items.map { it.departingAt(now) })
 
 /** Gruppo di servizio di un service_id di Roma: la parte prima del trattino ("0#57-4926" → "0#57"). */
 fun serviceGroup(serviceId: String): String = serviceId.substringBefore('-')

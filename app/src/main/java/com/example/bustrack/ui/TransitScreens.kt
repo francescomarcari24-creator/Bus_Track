@@ -9,6 +9,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import android.Manifest
@@ -81,6 +82,7 @@ import com.example.bustrack.ui.theme.CardCorner
 import com.example.bustrack.ui.theme.LiveTheme
 import androidx.compose.ui.res.painterResource
 import com.example.bustrack.R
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1043,7 +1045,7 @@ private fun VehiclesScreen(vm: TransitViewModel) {
             val navScope = rememberCoroutineScope()
             var navRefreshing by remember { mutableStateOf(false) }
             NavMapHeader(
-                navJourney, shown.size,
+                navJourney,
                 refreshing = navRefreshing,
                 onRefresh = {
                     navScope.launch {
@@ -1151,6 +1153,7 @@ private fun VehiclesScreen(vm: TransitViewModel) {
             // La mappa si ferma sopra la barra flottante (angoli arrotondati anche in basso): dentro,
             // logo, schede e inquadrature non devono più lasciare spazio alla barra.
             CompositionLocalProvider(LocalBottomBarInset provides 0.dp) {
+            Box(Modifier.fillMaxSize()) {
             VehicleMap(
                 vehicles = if (showStops) emptyList() else shown,
                 showStops = showStops,
@@ -1168,6 +1171,15 @@ private fun VehiclesScreen(vm: TransitViewModel) {
                 // Stessi margini laterali dei riquadri della Home; in basso si ferma sopra la barra.
                 modifier = Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, bottom = barInset + 8.dp),
             )
+            // In navigazione il riepilogo del percorso è un fumetto sottile sopra la mappa, appena
+            // sotto il titolo (a destra resta spazio per il tasto della posizione).
+            if (navJourney != null) {
+                NavMapBubble(
+                    navJourney, navState.live, shown.size,
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 34.dp, top = 12.dp, end = 84.dp),
+                )
+            }
+            }
             }
         } else {
             LoadContent(state, empty = "Nessun mezzo in servizio") {
@@ -1191,27 +1203,18 @@ private fun VehiclesScreen(vm: TransitViewModel) {
 
 /** Sopra la mappa durante una navigazione: riepilogo del percorso e tasto per terminarla. */
 @Composable
-private fun NavMapHeader(j: JourneyView, vehicleCount: Int, refreshing: Boolean, onRefresh: () -> Unit, onStop: () -> Unit) {
+private fun NavMapHeader(j: JourneyView, refreshing: Boolean, onRefresh: () -> Unit, onStop: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text("Verso ${j.destination.name}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val lines = j.legs.filterIsInstance<LegView.Ride>().joinToString(" › ") { it.label }
-            Text(
-                listOfNotNull(
-                    "Arrivo ${HHMM.format(Instant.ofEpochSecond(j.arrival))}",
-                    lines.ifEmpty { "a piedi" },
-                    // Solo se ce ne sono (la metro non ne ha): con il tasto "aggiorna" la riga è corta.
-                    "$vehicleCount live".takeIf { lines.isNotEmpty() && vehicleCount > 0 },
-                ).joinToString(" · "),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        Text(
+            "Verso ${j.destination.name}",
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
         Spacer(Modifier.width(8.dp))
         // Mezzi e orari live della navigazione subito, senza aspettare il prossimo aggiornamento.
         if (j.rides > 0) {
@@ -1219,6 +1222,50 @@ private fun NavMapHeader(j: JourneyView, vehicleCount: Int, refreshing: Boolean,
             Spacer(Modifier.width(8.dp))
         }
         StopNavigationPill(onClick = onStop, label = "Termina")
+    }
+}
+
+/**
+ * Fumetto sottile sopra la mappa durante una navigazione, appena sotto il titolo: arrivo previsto
+ * (con il ritardo live dell'ultimo mezzo, se noto), linee del percorso e quanti loro mezzi si vedono
+ * dal vivo, su una riga. La punta in alto lo lega al titolo; niente ombra.
+ */
+@Composable
+private fun NavMapBubble(j: JourneyView, live: Map<String, Long>, vehicleCount: Int, modifier: Modifier = Modifier) {
+    val lastRide = j.legs.lastOrNull { it is LegView.Ride } as LegView.Ride?
+    val arrival = j.arrival + (lastRide?.let { r -> live["${r.tripId}|${r.to.id}"]?.minus(r.arrival) } ?: 0L)
+    val lines = j.legs.filterIsInstance<LegView.Ride>().joinToString(" › ") { it.label }
+    val bubbleColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val liveText = "$vehicleCount mezzi live".takeIf { lines.isNotEmpty() && vehicleCount > 0 }
+    Column(modifier) {
+        // Punta del fumetto, verso il titolo.
+        androidx.compose.foundation.Canvas(Modifier.padding(start = 16.dp).size(width = 12.dp, height = 6.dp)) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, size.height)
+                lineTo(size.width * 0.3f, 0f)
+                lineTo(size.width, size.height)
+                close()
+            }
+            drawPath(path, bubbleColor)
+        }
+        Surface(shape = RoundedCornerShape(12.dp), color = bubbleColor) {
+            Text(
+                androidx.compose.ui.text.buildAnnotatedString {
+                    withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)) {
+                        append("Arrivo ${HHMM.format(Instant.ofEpochSecond(arrival))}")
+                    }
+                    append(" · ${lines.ifEmpty { "A piedi" }}")
+                    // Solo se ce ne sono (la metro non ne ha).
+                    if (liveText != null) {
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = LiveTheme.colors.live)) { append(" · $liveText") }
+                    }
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

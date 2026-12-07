@@ -38,6 +38,7 @@ class GtfsRealtimeParser(private val static: StaticLookup) {
                             time = event.time,
                             delaySeconds = if (event.hasDelay()) event.delay else null,
                             vehicleId = vehicleId,
+                            atTerminus = stu.hasStopSequence() && stu.stopSequence == 1,
                         )
                     }
             }
