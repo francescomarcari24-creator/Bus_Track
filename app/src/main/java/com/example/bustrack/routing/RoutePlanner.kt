@@ -100,6 +100,22 @@ class RoutePlanner(
          * d'aria": distanza diretta per questo fattore, che tiene conto delle curve delle strade.
          */
         const val STRAIGHT_LINE_DETOUR = 1.3
+        /** Proposte minime senza preferenze, e con almeno una preferenza scelta. */
+        const val MIN_OPTIONS = 3
+        const val MIN_OPTIONS_WITH_PREFS = 2
+        /** Ricerche in più al massimo per trovare alternative con altre linee. */
+        const val MAX_ALT_SEARCHES = 4
+        /** Un'alternativa con altre linee può arrivare al massimo così dopo la più veloce (secondi). */
+        const val ALT_MAX_EXTRA_SEC = 45 * 60
+    }
+
+    /** Linea (route_id) di ogni percorso RAPTOR, per escluderla nella ricerca delle alternative. */
+    private val lineOf: Array<String?> by lazy {
+        val t = day.timetable
+        Array(t.routeCount) { r ->
+            val a = t.routeTripStart[r]
+            if (a < t.routeTripStart[r + 1]) day.trips[t.tripRef[a]].routeId else null
+        }
     }
 
     private val raptor = Raptor(day.timetable)
@@ -211,53 +227,116 @@ class RoutePlanner(
         }
         val walks = EndWalks(fromTree, toTree, fromGap, toGap, accessLine, egressLine)
 
-        if (access.isNotEmpty() && egress.isNotEmpty()) {
-            val maxRides = if (options.lessTransfers) 3 else 5
-            if (!arriveBy) {
-                val sources = access.mapValues { (_, w) -> now + w }
-                for (j in raptor.route(sources, egress, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
+        val canRide = access.isNotEmpty() && egress.isNotEmpty()
+        val maxRides = if (options.lessTransfers) 3 else 5
+        // A ritroso: si "parte" dalla meta all'ora d'arrivo (tempo rovesciato) e si cerca la partenza.
+        val rev = if (arriveBy && canRide) tt.reversed() else null
+        val revRaptor = rev?.let { Raptor(it.table) }
+        /**
+         * Viaggi coi mezzi senza le linee [banned]; [at] (secondi dalla mezzanotte degli orari) è
+         * l'ora di partenza, o con [arriveBy] l'ora entro cui arrivare.
+         */
+        fun search(banned: Set<String> = emptySet(), at: Int = now): List<PlannedJourney> {
+            val routes = if (banned.isEmpty()) allowed else BooleanArray(tt.routeCount) { r ->
+                (allowed == null || allowed[r]) && lineOf[r] !in banned
+            }
+            return if (rev == null) {
+                val sources = access.mapValues { (_, w) -> at + w }
+                raptor.route(sources, egress, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = routes)
                     // Si parte il più tardi possibile per lo stesso arrivo (niente attese inutili ai cambi).
-                    journeys += toJourney(tt, tt.departLater(j), walks, timeEpoch, stairs) ?: continue
-                }
+                    .mapNotNull { toJourney(tt, tt.departLater(it), walks, timeEpoch, stairs) }
             } else {
-                // A ritroso: si "parte" dalla meta all'ora d'arrivo (tempo rovesciato) e si cerca la partenza.
-                val rev = tt.reversed()
-                val sources = egress.mapValues { (_, w) -> w - now }
-                for (j in Raptor(rev.table).route(sources, access, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = allowed)) {
-                    journeys += toJourney(tt, rev.toForward(tt, j), walks, Long.MIN_VALUE, stairs) ?: continue
-                }
+                val sources = egress.mapValues { (_, w) -> w - at }
+                revRaptor!!.route(sources, access, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = routes)
+                    .mapNotNull { toJourney(tt, rev.toForward(tt, it), walks, Long.MIN_VALUE, stairs) }
             }
         }
+
+        if (canRide) journeys += search()
         if (journeys.isEmpty()) return Result.NoRoute
-        if (arriveBy) {
-            // Si tengono i viaggi non peggiori di un altro per partenza (più tardi è meglio), mezzi e
-            // metri a piedi; ordinati per partenza, con gli stessi pesi per cambi e tratti a piedi.
-            val kept = journeys.filter { j ->
-                journeys.none { o ->
-                    o !== j && o.departure >= j.departure && o.rides <= j.rides && o.walkMeters <= j.walkMeters &&
-                        (o.departure > j.departure || o.rides < j.rides || o.walkMeters < j.walkMeters)
+
+        // Ordine delle proposte. Senza preferenze: dalla più veloce alla più lenta (arrivo più presto,
+        // o con l'orario d'arrivo la partenza più tardi). Con le preferenze, un "costo" che le segue:
+        // ogni cambio vale 2 minuti (10 con "meno cambi"), con "meno tratti a piedi" ogni minuto a
+        // piedi conta il doppio.
+        val noPrefs = options == PlanOptions()
+        val transferCost = if (noPrefs) 0 else if (options.lessTransfers) 600 else 120
+        val walkWeight = if (options.lessWalking) 1.0 else 0.0
+        fun cost(j: PlannedJourney): Double =
+            (if (arriveBy) -j.departure else j.arrival).toDouble() +
+                transferCost * (j.rides - 1).coerceAtLeast(0) + walkWeight * j.walkMeters / WALK_SPEED_MPS
+        val order = compareBy<PlannedJourney>(::cost).thenBy { it.rides }.thenBy { it.walkMeters }
+
+        // Si scartano i viaggi peggiori di un altro per orario, mezzi e metri a piedi insieme.
+        fun better(o: PlannedJourney, j: PlannedJourney) =
+            if (arriveBy) o.departure >= j.departure && (o.departure > j.departure || o.rides < j.rides || o.walkMeters < j.walkMeters)
+            else o.arrival <= j.arrival && (o.arrival < j.arrival || o.rides < j.rides || o.walkMeters < j.walkMeters)
+        val kept = journeys.filter { j ->
+            journeys.none { o -> o !== j && o.rides <= j.rides && o.walkMeters <= j.walkMeters && better(o, j) }
+        }.toMutableList()
+
+        // Almeno MIN_OPTIONS proposte (MIN_OPTIONS_WITH_PREFS con preferenze, che restano rispettate:
+        // le alternative usano le stesse regole). Prima linee diverse, poi le corse successive.
+        val wanted = if (noPrefs) MIN_OPTIONS else MIN_OPTIONS_WITH_PREFS
+        if (canRide && kept.size < wanted) addAlternatives(kept, wanted, arriveBy, now, order, ::search)
+        return Result.Journeys(kept.sortedWith(order))
+    }
+
+    /**
+     * Aggiunge a [kept] alternative fino ad averne [wanted]: viaggi che evitano una linea (poi tutte
+     * le linee) dei viaggi già trovati, senza allungare troppo il viaggio ([ALT_MAX_EXTRA_SEC]);
+     * se non bastano, lo stesso viaggio con la corsa dopo (o prima, con l'orario d'arrivo).
+     */
+    private fun addAlternatives(
+        kept: MutableList<PlannedJourney>,
+        wanted: Int,
+        arriveBy: Boolean,
+        /** Ora della richiesta (secondi dalla mezzanotte degli orari). */
+        now: Int,
+        order: Comparator<PlannedJourney>,
+        search: (banned: Set<String>, at: Int) -> List<PlannedJourney>,
+    ) {
+        fun key(j: PlannedJourney) = j.legs.filterIsInstance<JourneyLeg.Ride>().joinToString("|") { it.tripId }
+        fun lines(j: PlannedJourney) = j.legs.filterIsInstance<JourneyLeg.Ride>().map { it.routeId }.toSet()
+        val seen = kept.mapTo(HashSet(), ::key)
+        val best = kept.minWith(order)
+        // Oltre questo limite un'alternativa con altre linee non vale la pena (meglio la corsa dopo).
+        val limit = if (arriveBy) best.departure - ALT_MAX_EXTRA_SEC else best.arrival + ALT_MAX_EXTRA_SEC
+        fun acceptable(j: PlannedJourney) = if (arriveBy) j.departure >= limit else j.arrival <= limit
+
+        // Linee da evitare: prima ognuna di quelle dei viaggi trovati (dal migliore); a ogni
+        // alternativa trovata si prova anche senza le sue linee, così le proposte sono tutte diverse.
+        val queue = ArrayDeque<Set<String>>()
+        val tried = HashSet<Set<String>>()
+        fun enqueue(ban: Set<String>) { if (ban.isNotEmpty() && tried.add(ban)) queue += ban }
+        for (j in kept.sortedWith(order)) lines(j).forEach { enqueue(setOf(it)) }
+        val pool = ArrayList<PlannedJourney>()
+        var searches = 0
+        while (queue.isNotEmpty() && kept.size + pool.size < wanted && searches < MAX_ALT_SEARCHES) {
+            val ban = queue.removeFirst()
+            searches++
+            for (j in search(ban, now)) {
+                if (j.rides > 0 && acceptable(j) && seen.add(key(j))) {
+                    pool += j
+                    enqueue(ban + lines(j))
                 }
             }
-            val transferCost = if (options.lessTransfers) 600 else 120
-            val walkWeight = if (options.lessWalking) 1.0 else 0.0
-            return Result.Journeys(
-                kept.sortedBy { j -> -j.departure + transferCost * (j.rides - 1).coerceAtLeast(0) + walkWeight * j.walkMeters / WALK_SPEED_MPS }
-            )
         }
-        // Si scartano i viaggi peggiori di un altro per arrivo, mezzi e metri a piedi insieme; gli
-        // altri si ordinano per un "costo" che segue le preferenze: ogni cambio vale 2 minuti (10 con
-        // "meno cambi"), con "meno tratti a piedi" ogni minuto a piedi conta il doppio.
-        val kept = journeys.filter { j ->
-            journeys.none { o ->
-                o !== j && o.arrival <= j.arrival && o.rides <= j.rides && o.walkMeters <= j.walkMeters &&
-                    (o.arrival < j.arrival || o.rides < j.rides || o.walkMeters < j.walkMeters)
-            }
+        pool.sortWith(order)
+        kept += pool.take(wanted - kept.size)
+
+        // Ancora poche: la stessa strada con le corse successive (o precedenti, con l'orario d'arrivo).
+        var from = kept.filter { it.rides > 0 }.let { t ->
+            if (arriveBy) t.minByOrNull { it.arrival } else t.maxByOrNull { it.departure }
+        } ?: return
+        repeat(wanted) {
+            if (kept.size >= wanted) return
+            val at = if (arriveBy) (from.arrival - dayStartEpoch).toInt() - 60
+            else (from.departure - dayStartEpoch).toInt() + 60
+            val next = search(emptySet(), at).filter { it.rides > 0 && seen.add(key(it)) }.minWithOrNull(order) ?: return
+            kept += next
+            from = next
         }
-        val transferCost = if (options.lessTransfers) 600 else 120
-        val walkWeight = if (options.lessWalking) 1.0 else 0.0
-        fun cost(j: PlannedJourney) =
-            j.arrival + transferCost * (j.rides - 1).coerceAtLeast(0) + walkWeight * j.walkMeters / WALK_SPEED_MPS
-        return Result.Journeys(kept.sortedBy(::cost))
     }
 
     /**
