@@ -188,6 +188,9 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
     ) { }
     val options by nav.options.collectAsStateWithLifecycle()
     var optionsOpen by remember { mutableStateOf(false) }
+    // Aggiornamento a mano dei dati live durante la navigazione.
+    var liveRefreshing by remember { mutableStateOf(false) }
+    val liveScope = rememberCoroutineScope()
     val time by nav.time.collectAsStateWithLifecycle()
     var timeOpen by remember { mutableStateOf(false) }
     val pick: (PlaceField, Place?) -> Unit = { field, place ->
@@ -258,9 +261,25 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
                 }
                 when {
                     active != null -> CompositionLocalProvider(LocalRouteAlerts provides alerts) {
+                        val rerouting by nav.reroutingNow.collectAsStateWithLifecycle()
                         NavigationSteps(
                             active, state.live, vehicles, state.progress, state.reroute,
                             planB = state.planB, onUsePlanB = nav::usePlanB, onDismissPlanB = nav::dismissPlanB,
+                            liveAt = state.liveAt,
+                            refreshing = liveRefreshing,
+                            onRefresh = {
+                                liveScope.launch {
+                                    liveRefreshing = true
+                                    try {
+                                        vm.refreshVehicles(manual = true).join()
+                                        nav.refreshLive()
+                                    } finally {
+                                        liveRefreshing = false
+                                    }
+                                }
+                            },
+                            rerouting = rerouting,
+                            onReroute = nav::rerouteNow,
                         )
                     }
                     focused != null ->
@@ -1062,6 +1081,11 @@ private fun NavigationSteps(
     planB: PlanB? = null,
     onUsePlanB: () -> Unit = {},
     onDismissPlanB: () -> Unit = {},
+    liveAt: Long? = null,
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    rerouting: Boolean = false,
+    onReroute: () -> Unit = {},
 ) {
     val now = rememberNow()
     val lastRide = j.legs.lastOrNull { it is LegView.Ride } as LegView.Ride?
@@ -1109,6 +1133,23 @@ private fun NavigationSteps(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // Dati live: ora dell'ultimo aggiornamento, aggiornamento a mano e ricalcolo dalla posizione attuale.
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                    Text(
+                        if (j.rides == 0) "A piedi" else liveAt?.let { "Dati live delle ${hhmm(it)}" } ?: "Dati live in arrivo…",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (liveAt != null) LiveTheme.colors.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (j.rides > 0) {
+                        TextButton(onClick = onRefresh, enabled = !refreshing) {
+                            if (refreshing) Spinner(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Aggiorna")
+                        }
+                    }
+                    TextButton(onClick = onReroute, enabled = !rerouting) {
+                        if (rerouting) Spinner(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Ricalcola")
+                    }
+                }
                 planB?.let { PlanBCard(it, j.arrival + shift, onUsePlanB, onDismissPlanB) }
                 reroute?.let {
                     Text(

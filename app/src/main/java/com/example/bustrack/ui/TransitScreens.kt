@@ -1040,7 +1040,24 @@ private fun VehiclesScreen(vm: TransitViewModel) {
     val mapVisible = showStops || showMap || navJourney != null
     Column(Modifier.fillMaxSize()) {
         if (navJourney != null) {
-            NavMapHeader(navJourney, shown.size, onStop = vm.navigation::stopNavigation)
+            val navScope = rememberCoroutineScope()
+            var navRefreshing by remember { mutableStateOf(false) }
+            NavMapHeader(
+                navJourney, shown.size,
+                refreshing = navRefreshing,
+                onRefresh = {
+                    navScope.launch {
+                        navRefreshing = true
+                        try {
+                            vm.refreshVehicles(manual = true).join()
+                            vm.navigation.refreshLive()
+                        } finally {
+                            navRefreshing = false
+                        }
+                    }
+                },
+                onStop = vm.navigation::stopNavigation,
+            )
         } else {
         // Pillola a due posizioni, bus (live) / fermate (statiche): stesso aspetto e comportamento
         // della barra in basso e di "Preferiti / Vicine" (tocco o trascinamento dell'indicatore).
@@ -1174,7 +1191,7 @@ private fun VehiclesScreen(vm: TransitViewModel) {
 
 /** Sopra la mappa durante una navigazione: riepilogo del percorso e tasto per terminarla. */
 @Composable
-private fun NavMapHeader(j: JourneyView, vehicleCount: Int, onStop: () -> Unit) {
+private fun NavMapHeader(j: JourneyView, vehicleCount: Int, refreshing: Boolean, onRefresh: () -> Unit, onStop: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
@@ -1186,7 +1203,8 @@ private fun NavMapHeader(j: JourneyView, vehicleCount: Int, onStop: () -> Unit) 
                 listOfNotNull(
                     "Arrivo ${HHMM.format(Instant.ofEpochSecond(j.arrival))}",
                     lines.ifEmpty { "a piedi" },
-                    "$vehicleCount mezzi live".takeIf { lines.isNotEmpty() },
+                    // Solo se ce ne sono (la metro non ne ha): con il tasto "aggiorna" la riga è corta.
+                    "$vehicleCount live".takeIf { lines.isNotEmpty() && vehicleCount > 0 },
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1194,7 +1212,12 @@ private fun NavMapHeader(j: JourneyView, vehicleCount: Int, onStop: () -> Unit) 
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
+        // Mezzi e orari live della navigazione subito, senza aspettare il prossimo aggiornamento.
+        if (j.rides > 0) {
+            RefreshButton(refreshing, onClick = onRefresh)
+            Spacer(Modifier.width(8.dp))
+        }
         StopNavigationPill(onClick = onStop, label = "Termina")
     }
 }

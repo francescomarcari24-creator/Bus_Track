@@ -165,7 +165,7 @@ class NavigationService : Service() {
                 val dep = s.live["${ride.tripId}|${ride.from.id}"] ?: ride.departure
                 val remaining = p?.takeIf { it.leg == legIdx }?.remainingMeters
                 val due = if (remaining != null) {
-                    remaining > 60 && now >= dep - (remaining / com.example.bustrack.routing.WALK_SPEED_MPS).toLong() - 60
+                    remaining > 60 && now >= dep - (remaining / nav.walkSpeedMps()).toLong() - 60
                 } else {
                     now >= leg.departure - 30 && now < dep
                 }

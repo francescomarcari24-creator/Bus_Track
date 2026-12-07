@@ -150,6 +150,11 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(20, "1.11.0", "7 dicembre 2026", listOf(
+            ReleaseNote("«Scendi ora» al momento giusto", "A bordo l'app conta le fermate già raggiunte lungo il percorso del mezzo: non dice più «Scendi ora» quando manca ancora una fermata."),
+            ReleaseNote("Aggiorna durante il viaggio", "In navigazione, nella scheda Nav e sulla mappa, un tasto aggiorna subito mezzi e orari live; la scheda Nav mostra l'ora degli ultimi dati."),
+            ReleaseNote("Ricalcolo più furbo", "«Ricalcola» rifà il percorso da dove ti trovi. Il ricalcolo tiene conto di quanto cammini veloce, scarta i mezzi che non faresti in tempo a prendere, preferisce restare sulle linee del percorso scelto e scatta prima se non arrivi in tempo alla palina."),
+        )),
         Release(19, "1.10.1", "6 dicembre 2026", listOf(
             ReleaseNote("Avvisi dei treni nei giorni giusti", "Gli avvisi Trenitalia (lavori, variazioni sulle linee FL) valgono solo nei giorni indicati: un lavoro previsto per una notte della prossima settimana non compare più oggi nei percorsi, nei promemoria e nella scheda Avvisi."),
         )),

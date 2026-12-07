@@ -19,7 +19,7 @@ data class Projection(val distance: Double, val along: Double, val length: Doubl
  * Proiezione di un punto su una spezzata, in metri (piano locale: per tratti di qualche km
  * l'errore è trascurabile). Spezzata vuota: distanza infinita.
  */
-fun projectOnPolyline(lat: Double, lon: Double, plat: DoubleArray, plon: DoubleArray): Projection {
+fun projectOnPolyline(lat: Double, lon: Double, plat: DoubleArray, plon: DoubleArray, minAlong: Double = 0.0): Projection {
     if (plat.isEmpty()) return Projection(Double.MAX_VALUE, 0.0, 0.0)
     val ky = 110_540.0
     val kx = 111_320.0 * cos(Math.toRadians(lat))
@@ -34,8 +34,11 @@ fun projectOnPolyline(lat: Double, lon: Double, plat: DoubleArray, plon: DoubleA
         val dx = bx - ax; val dy = by - ay
         val seg = sqrt(dx * dx + dy * dy)
         // Il punto (0, 0) proiettato sul segmento a-b.
+        // Con [minAlong] si scartano le parti prima di quel punto (percorsi che ripassano dalla stessa strada).
+        if (total + seg < minAlong) { total += seg; continue }
         val t = if (seg == 0.0) 0.0 else ((-ax) * dx + (-ay) * dy) / (seg * seg)
-        val tc = t.coerceIn(0.0, 1.0)
+        val tMin = if (seg == 0.0 || minAlong <= total) 0.0 else ((minAlong - total) / seg).coerceIn(0.0, 1.0)
+        val tc = t.coerceIn(tMin, 1.0)
         val px = ax + tc * dx; val py = ay + tc * dy
         val d = sqrt(px * px + py * py)
         if (d < best) {
@@ -45,6 +48,41 @@ fun projectOnPolyline(lat: Double, lon: Double, plat: DoubleArray, plon: DoubleA
         total += seg
     }
     return Projection(best, bestAlong, total)
+}
+
+/**
+ * Metri dall'inizio della spezzata a cui si trova ogni fermata, nell'ordine (mai all'indietro: un
+ * percorso che ripassa dalla stessa strada non confonde l'andata col ritorno).
+ */
+fun stopsAlong(plat: DoubleArray, plon: DoubleArray, stopLat: DoubleArray, stopLon: DoubleArray): DoubleArray {
+    val out = DoubleArray(stopLat.size)
+    var min = 0.0
+    for (k in stopLat.indices) {
+        val p = projectOnPolyline(stopLat[k], stopLon[k], plat, plon, minAlong = min)
+        if (p.distance != Double.MAX_VALUE) min = maxOf(min, p.along)
+        out[k] = min
+    }
+    return out
+}
+
+/** Entro quanti metri da una fermata la si considera raggiunta (il bus è lì o la sta lasciando). */
+const val AT_STOP_METERS = 30.0
+/** Entro quanti metri dall'ultima fermata si dice "Scendi ora" (il bus sta accostando). */
+const val ALIGHT_NOW_METERS = 60.0
+
+/**
+ * Ultima fermata raggiunta a bordo (indice in [stopAlong]): quella già passata o a cui il bus è
+ * fermo, mai una più avanti solo perché è la più vicina. [along] = metri percorsi sul tracciato,
+ * [previous] = valore precedente (non si torna indietro). L'ultima fermata conta solo entro
+ * [ALIGHT_NOW_METERS]: prima si è ancora "alla penultima" e manca una fermata.
+ */
+fun rideStopIndex(stopAlong: DoubleArray, along: Double, previous: Int = 0): Int {
+    var idx = previous.coerceIn(0, maxOf(0, stopAlong.lastIndex))
+    for (k in idx + 1..stopAlong.lastIndex) {
+        val margin = if (k == stopAlong.lastIndex) ALIGHT_NOW_METERS else AT_STOP_METERS
+        if (along >= stopAlong[k] - margin) idx = k else break
+    }
+    return idx
 }
 
 /** Aggiornamenti della posizione (ogni ~3 s) finché si raccolgono; nulla senza permesso o localizzazione. */

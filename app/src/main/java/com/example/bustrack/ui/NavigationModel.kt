@@ -120,6 +120,8 @@ data class NavigationState(
     val vehicleAt: Map<String, String> = emptyMap(),
     /** Coincidenza a rischio per i ritardi e alternativa proposta (null: nessun rischio). */
     val planB: PlanB? = null,
+    /** Ora dell'ultimo aggiornamento degli orari live della navigazione (epoch secondi). */
+    val liveAt: Long? = null,
 )
 
 /**
@@ -131,7 +133,7 @@ data class PlanB(val key: String, val reason: String, val missedLabel: String, v
 
 /**
  * Tratto in corso ([leg], indice in [JourneyView.legs]); se a piedi, metri che mancano alla sua fine;
- * se in mezzo, indice in [LegView.Ride.stops] della fermata più vicina (non si torna indietro).
+ * se in mezzo, indice in [LegView.Ride.stops] dell'ultima fermata raggiunta (non si torna indietro).
  */
 data class NavProgress(val leg: Int, val remainingMeters: Int?, val rideStop: Int? = null)
 
@@ -568,8 +570,11 @@ class NavigationModel(
     fun startNavigation(journey: JourneyView, record: Boolean = true) {
         if (record) frequent.record(journey.origin, journey.destination)
         offRouteFixes = 0
+        lateFixes = 0
+        walkSpeed = null
+        walkSamples = 0
         planBKey = null
-        _state.update { it.copy(active = journey, live = emptyMap(), progress = null, reroute = null, planB = null) }
+        _state.update { it.copy(active = journey, live = emptyMap(), progress = null, reroute = null, planB = null, liveAt = null) }
     }
 
     fun stopNavigation() {
@@ -623,16 +628,17 @@ class NavigationModel(
         val current = journey.legs[leg]
         val remaining = if (current is LegView.Walk) (proj.length - proj.along).coerceAtLeast(0.0).toInt() else null
         val rideStop = (current as? LegView.Ride)?.let { r ->
-            val start = _state.value.progress?.takeIf { it.leg == leg }?.rideStop ?: 0
-            var best = start
-            var bestD = Double.MAX_VALUE
-            for (k in start until r.stops.size) {
-                val d = distanceMeters(loc.latitude, loc.longitude, r.stops[k].lat, r.stops[k].lon)
-                if (d < bestD) { bestD = d; best = k }
-            }
-            best
+            val previous = _state.value.progress?.takeIf { it.leg == leg }?.rideStop
+            rideStopFor(journey, leg, r, loc, accuracy, previous, now)
         }
         _state.update { if (it.active === journey) it.copy(progress = NavProgress(leg, remaining, rideStop)) else it }
+        lastLocation = loc
+        // Velocità a piedi misurata (media mobile), per stimare se si arriva in tempo alla palina.
+        val speed = if (loc.hasSpeed()) loc.speed.toDouble() else null
+        if (current is LegView.Walk && speed != null && speed in 0.5..3.0 && accuracy <= 50) {
+            walkSpeed = walkSpeed?.let { it * 0.8 + speed * 0.2 } ?: speed
+            walkSamples++
+        }
 
         // Fuori strada: a piedi e lontani dal percorso per due posizioni di fila.
         val tolerance = maxOf(50.0, accuracy * 1.5)
@@ -648,28 +654,125 @@ class NavigationModel(
             current is LegView.Walk -> journey.legs.getOrNull(leg + 1) as? LegView.Ride
             else -> null
         }
-        val missed = ride != null && now > (_state.value.live["${ride.tripId}|${ride.from.id}"] ?: ride.departure) + 90
+        val liveDep = ride?.let { _state.value.live["${it.tripId}|${it.from.id}"] }
+        val dep = liveDep ?: ride?.departure
+        // In movimento a velocità da mezzo sul tratto in bus: si è saliti, non è "perso".
+        val onBoard = current is LegView.Ride && speed != null && speed > 3.0
+        val missed = ride != null && dep != null && !onBoard && now > dep + 90
+        // Non si arriva in tempo: a piedi verso la palina, con la velocità a cui si sta camminando
+        // servono più minuti di quelli che mancano alla partenza (con margine maggiore senza orario live).
+        lateFixes = if (current is LegView.Walk && ride != null && dep != null && remaining != null &&
+            remaining > 100 && accuracy <= 50 &&
+            now + (remaining / walkSpeedMps()).toLong() > dep + (if (liveDep != null) 45 else 120)
+        ) lateFixes + 1 else 0
         val reason = when {
             offRouteFixes >= 2 -> "sei fuori dal percorso"
             missed -> "il ${ride!!.label} è già passato"
+            lateFixes >= 3 -> "a piedi non arrivi in tempo per il ${ride!!.label}"
             else -> return
         }
         if (rerouting || now - lastRerouteAt < 45) return
         reroute(journey, loc, reason)
     }
 
+    /** Posizione delle fermate lungo il tracciato del tratto in mezzo, calcolata una volta per tratto. */
+    private var stopAlongCache: Pair<String, DoubleArray>? = null
+
+    /**
+     * Ultima fermata raggiunta a bordo: si misura quanta strada ha fatto il mezzo sul suo tracciato e
+     * si contano le fermate già raggiunte ([rideStopIndex]). Prima si prendeva la fermata più vicina,
+     * che a metà strada è già la successiva: così si diceva "Scendi ora" con ancora una fermata da fare.
+     * Con una posizione imprecisa (oltre 100 m) non si avanza; senza un valore precedente si usano gli orari.
+     */
+    private fun rideStopFor(journey: JourneyView, leg: Int, r: LegView.Ride, loc: Location, accuracy: Double, previous: Int?, now: Long): Int {
+        val byTime = r.stopTimes.indexOfLast { it <= now }.coerceAtLeast(0)
+        if (accuracy > 100) return previous ?: byTime
+        val key = "${journey.key}|$leg"
+        val stopAlong = stopAlongCache?.takeIf { it.first == key }?.second
+            ?: stopsAlong(r.lat, r.lon, DoubleArray(r.stops.size) { r.stops[it].lat }, DoubleArray(r.stops.size) { r.stops[it].lon })
+                .also { stopAlongCache = key to it }
+        val start = previous ?: 0
+        // Un po' prima dell'ultima fermata raggiunta: la posizione oscilla, ma non deve saltare a un
+        // pezzo di strada già fatto (andata e ritorno sulla stessa via).
+        val along = projectOnPolyline(loc.latitude, loc.longitude, r.lat, r.lon, minAlong = maxOf(0.0, stopAlong[start] - 50)).along
+        return rideStopIndex(stopAlong, along, start)
+    }
+
+    /** Ultima posizione ricevuta durante la navigazione (per il ricalcolo a mano). */
+    @Volatile private var lastLocation: Location? = null
+    /** Velocità a piedi misurata (m/s) e quante misure la compongono. */
+    @Volatile private var walkSpeed: Double? = null
+    private var walkSamples = 0
+    private var lateFixes = 0
+
+    /** Velocità a piedi da usare: quella misurata dopo qualche posizione, altrimenti quella standard. */
+    fun walkSpeedMps(): Double =
+        walkSpeed?.takeIf { walkSamples >= 5 }?.coerceIn(0.7, 2.2) ?: com.example.bustrack.routing.WALK_SPEED_MPS
+
+    private val _rerouting = MutableStateFlow(false)
+    /** Ricalcolo in corso (per la rotellina del tasto "Ricalcola"). */
+    val reroutingNow: StateFlow<Boolean> = _rerouting
+
+    /** Ricalcolo chiesto dall'utente: dalla posizione attuale (l'ultima ricevuta, o una nuova). */
+    fun rerouteNow() {
+        val journey = _state.value.active ?: return
+        if (rerouting) return
+        val loc = lastLocation?.takeIf { System.currentTimeMillis() - it.time < 2 * 60_000 }
+        if (loc != null) {
+            reroute(journey, loc, "su tua richiesta")
+            return
+        }
+        scope.launch {
+            _rerouting.value = true
+            val fresh = runCatching { app.currentLocation() }.getOrNull()
+            _rerouting.value = false
+            if (fresh != null) reroute(journey, fresh, "su tua richiesta")
+            else _state.update { it.copy(reroute = RerouteNotice(System.currentTimeMillis() / 1000, "posizione non disponibile, percorso invariato")) }
+        }
+    }
+
+    /**
+     * Scelta del nuovo percorso tra quelli calcolati dalla posizione attuale:
+     * - si scartano quelli il cui primo mezzo, alla velocità a cui si sta camminando, non si fa in tempo
+     *   a prendere;
+     * - a parità quasi di arrivo (entro 3 minuti dal primo) si preferisce quello che usa ancora un mezzo
+     *   del percorso scelto (stessa corsa, o almeno la stessa linea), così non si stravolge il viaggio.
+     */
+    private fun pickReroute(candidates: List<JourneyView>, old: JourneyView, now: Long): JourneyView? {
+        val speed = walkSpeedMps()
+        val feasible = candidates.filter { j ->
+            val first = j.legs.indexOfFirst { it is LegView.Ride }
+            if (first < 0) return@filter true
+            val walk = j.legs.take(first).sumOf { (it as? LegView.Walk)?.meters ?: 0 }
+            now + (walk / speed).toLong() <= j.legs[first].departure + 30
+        }.ifEmpty { candidates }
+        val top = feasible.firstOrNull() ?: return null
+        val from = _state.value.progress?.leg ?: 0
+        val oldRides = old.legs.drop(from).filterIsInstance<LegView.Ride>()
+        val trips = oldRides.mapTo(HashSet()) { it.tripId }
+        val labels = oldRides.mapTo(HashSet()) { it.label }
+        fun affinity(j: JourneyView): Int = j.legs.filterIsInstance<LegView.Ride>().maxOfOrNull {
+            when { it.tripId in trips -> 2; it.label in labels -> 1; else -> 0 }
+        } ?: 0
+        val near = feasible.filter { it.arrival <= top.arrival + 180 }
+        val bestAffinity = near.maxOf { affinity(it) }
+        return if (bestAffinity == 0) top else near.first { affinity(it) == bestAffinity }
+    }
+
     private fun reroute(journey: JourneyView, loc: Location, reason: String) {
         rerouting = true
+        _rerouting.value = true
         lastRerouteAt = System.currentTimeMillis() / 1000
         scope.launch {
             try {
                 val origin = Place("La tua posizione", null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
-                val best = (compute(origin, journey.destination) as? PlanStatus.Ready)?.journeys?.firstOrNull() ?: return@launch
+                val candidates = (compute(origin, journey.destination) as? PlanStatus.Ready)?.journeys.orEmpty()
+                val best = pickReroute(candidates, journey, System.currentTimeMillis() / 1000) ?: return@launch
                 planBKey = null
                 _state.update {
                     if (it.active === journey) {
                         it.copy(
-                            active = best, live = emptyMap(), progress = null,
+                            active = best, live = emptyMap(), progress = null, liveAt = null,
                             reroute = RerouteNotice(System.currentTimeMillis() / 1000, reason), planB = null,
                         )
                     } else it
@@ -680,7 +783,9 @@ class NavigationModel(
                 Log.e(TAG, "Ricalcolo del percorso", e)
             } finally {
                 offRouteFixes = 0
+                lateFixes = 0
                 rerouting = false
+                _rerouting.value = false
             }
         }
     }
@@ -712,7 +817,9 @@ class NavigationModel(
             .filter { it.tripId in trips }
             .mapNotNull { v -> v.currentStopName?.let { v.tripId!! to it } }
             .toMap()
-        _state.update { if (it.active === journey) it.copy(live = live, vehicleAt = vehicleAt) else it }
+        _state.update {
+            if (it.active === journey) it.copy(live = live, vehicleAt = vehicleAt, liveAt = System.currentTimeMillis() / 1000) else it
+        }
         checkConnections(journey, live)
         return snapshot?.feedTimestamp
     }
