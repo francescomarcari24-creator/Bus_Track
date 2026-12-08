@@ -24,3 +24,6 @@ __pycache__/
 
 # Note locali su debug e prove sul telefono
 note-debug.md
+
+# Impostazioni e skill locali di Claude Code (contengono note di debug)
+/.claude/
