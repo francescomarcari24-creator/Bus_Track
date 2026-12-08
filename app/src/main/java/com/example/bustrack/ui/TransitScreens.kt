@@ -1452,8 +1452,10 @@ internal fun AlertCard(a: ServiceAlert) {
     Card(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
         Column(Modifier.padding(12.dp)) {
             if (a.routeLabels.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    a.routeLabels.take(6).forEach { AssistChip(onClick = {}, label = { Text(it) }) }
+                // Tutte le linee su una riga (niente più numeri spezzati a capo): se non ci stanno la
+                // riga scorre da sola, e col dito si scorre (e si lancia) liberamente.
+                AutoScrollRow {
+                    a.routeLabels.forEach { AssistChip(onClick = {}, label = { Text(it, maxLines = 1, softWrap = false) }) }
                 }
             }
             Text(a.header, style = MaterialTheme.typography.titleSmall)
@@ -1476,6 +1478,57 @@ internal fun AlertCard(a: ServiceAlert) {
             }
         }
     }
+}
+
+/** Velocità dello scorrimento automatico di [AutoScrollRow] (dp al secondo) e pausa alle estremità. */
+private const val AUTO_SCROLL_DP_PER_S = 40f
+private const val AUTO_SCROLL_PAUSE_MS = 1_500L
+
+/**
+ * Riga che scorre da sola avanti e indietro quando il contenuto è più largo dello spazio (lenta,
+ * con una pausa a ogni estremità). Toccandola lo scorrimento automatico si ferma e la si scorre col
+ * dito, anche con un lancio; riparte da dove la si lascia dopo una pausa.
+ */
+@Composable
+private fun AutoScrollRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val state = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // Scorrimento in corso per mano dell'utente (trascinamento o lancio), non del ciclo automatico.
+    var auto by remember { mutableStateOf(false) }
+    val userScrolling = state.isScrollInProgress && !auto
+    LaunchedEffect(state.maxValue, userScrolling) {
+        if (state.maxValue <= 0 || userScrolling) return@LaunchedEffect
+        val pxPerMs = with(density) { AUTO_SCROLL_DP_PER_S.dp.toPx() } / 1000f
+        suspend fun glide(to: Int) {
+            val distance = kotlin.math.abs(to - state.value)
+            if (distance == 0) return
+            auto = true
+            try {
+                state.animateScrollTo(
+                    to,
+                    androidx.compose.animation.core.tween(
+                        durationMillis = (distance / pxPerMs).toInt(),
+                        easing = androidx.compose.animation.core.LinearEasing,
+                    ),
+                )
+            } finally {
+                auto = false
+            }
+        }
+        kotlinx.coroutines.delay(AUTO_SCROLL_PAUSE_MS)
+        // Prima verso il lato più lontano, poi avanti e indietro.
+        var toEnd = state.value < state.maxValue / 2
+        while (true) {
+            glide(if (toEnd) state.maxValue else 0)
+            kotlinx.coroutines.delay(AUTO_SCROLL_PAUSE_MS)
+            toEnd = !toEnd
+        }
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(state),
+        content = content,
+    )
 }
 
 /** Preferiti nella schermata iniziale (mostrati quando la ricerca è vuota). */

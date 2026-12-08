@@ -150,6 +150,10 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(23, "1.11.3", "8 dicembre 2026", listOf(
+            ReleaseNote("Orario del viaggio animato", "Scegliendo «Parti alle» o «Arriva entro», giorno e quadrante dell'ora scendono dall'alto già aperti."),
+            ReleaseNote("Linee degli avvisi su una riga", "Negli avvisi tutte le linee coinvolte stanno su una riga che scorre da sola; col dito la scorri più in fretta. Niente più numeri spezzati a capo."),
+        )),
         Release(22, "1.11.2", "8 dicembre 2026", listOf(
             ReleaseNote("Più percorsi tra cui scegliere", "Il navigatore propone almeno tre percorsi, dal più veloce al più lento; con le preferenze attive almeno due, sempre nel rispetto delle preferenze."),
             ReleaseNote("Parti dalla palina giusta", "Se il bus passa dalla palina vicina a te non ti manda più a piedi fino a un'altra palina della stessa linea: entro 60 metri da una palina, le sue linee si prendono da lì."),
