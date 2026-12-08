@@ -100,6 +100,8 @@ class RoutePlanner(
          * d'aria": distanza diretta per questo fattore, che tiene conto delle curve delle strade.
          */
         const val STRAIGHT_LINE_DETOUR = 1.3
+        /** Fermata "sotto casa": a piedi entro questa distanza le sue linee si prendono lì (vedi Raptor.route). */
+        const val NEAR_STOP_M = 60.0
         /** Proposte minime senza preferenze, e con almeno una preferenza scelta. */
         const val MIN_OPTIONS = 3
         const val MIN_OPTIONS_WITH_PREFS = 2
@@ -173,6 +175,7 @@ class RoutePlanner(
         // Fermate raggiungibili a piedi dalla partenza, e da cui si raggiunge a piedi la meta (secondi a
         // piedi): lungo le strade, o in linea d'aria per i punti e le fermate fuori dalla rete pedonale.
         val access = HashMap<Int, Int>()
+        val near = BooleanArray(stopNode.size)
         val egress = HashMap<Int, Int>()
         val accessLine = HashMap<Int, Double>()
         val egressLine = HashMap<Int, Double>()
@@ -185,10 +188,12 @@ class RoutePlanner(
                 fromTree.nearest(s)?.let { (_, d) ->
                     val m = d + fromGap
                     if (m <= accessMax) access[s] = (m / WALK_SPEED_MPS).toInt()
+                    if (m <= NEAR_STOP_M) near[s] = true
                 }
             } else if (kotlin.math.abs(stopLat[s] - fromLat) <= boxLat && kotlin.math.abs(stopLon[s] - fromLon) <= boxLon) {
                 val m = distanceMeters(fromLat, fromLon, stopLat[s], stopLon[s]) * STRAIGHT_LINE_DETOUR
                 if (m <= accessMax) { access[s] = (m / WALK_SPEED_MPS).toInt(); accessLine[s] = m }
+                if (m <= NEAR_STOP_M) near[s] = true
             }
             if (toTree != null && onGraph) {
                 toTree.nearest(s)?.let { (_, d) ->
@@ -236,13 +241,15 @@ class RoutePlanner(
          * Viaggi coi mezzi senza le linee [banned]; [at] (secondi dalla mezzanotte degli orari) è
          * l'ora di partenza, o con [arriveBy] l'ora entro cui arrivare.
          */
+        // Fermate a pochi metri dalla partenza (solo in partenza: con «arrivo entro» si cerca a ritroso).
+        val nearOrNull = near.takeIf { n -> n.any { it } }
         fun search(banned: Set<String> = emptySet(), at: Int = now): List<PlannedJourney> {
             val routes = if (banned.isEmpty()) allowed else BooleanArray(tt.routeCount) { r ->
                 (allowed == null || allowed[r]) && lineOf[r] !in banned
             }
             return if (rev == null) {
                 val sources = access.mapValues { (_, w) -> at + w }
-                raptor.route(sources, egress, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = routes)
+                raptor.route(sources, egress, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = routes, nearSources = nearOrNull)
                     // Si parte il più tardi possibile per lo stesso arrivo (niente attese inutili ai cambi).
                     .mapNotNull { toJourney(tt, tt.departLater(it), walks, timeEpoch, stairs) }
             } else {

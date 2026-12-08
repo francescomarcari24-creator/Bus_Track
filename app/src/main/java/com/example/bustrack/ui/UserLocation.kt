@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
+import android.location.LocationRequest
 import android.os.CancellationSignal
 import android.os.SystemClock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -36,7 +37,8 @@ internal fun Context.saveLastLocation(loc: Location) {
     getSharedPreferences("last_location", Context.MODE_PRIVATE).edit()
         .putString("lat", loc.latitude.toString())
         .putString("lon", loc.longitude.toString())
-        .putLong("time", System.currentTimeMillis())
+        // Ora della posizione, non del salvataggio: una posizione vecchia non deve sembrare di adesso.
+        .putLong("time", loc.time.takeIf { it > 0 } ?: System.currentTimeMillis())
         .apply()
 }
 
@@ -47,15 +49,61 @@ internal fun Context.lastSavedLocation(): SavedLocation? {
     return SavedLocation(lat, lon, p.getLong("time", 0))
 }
 
+/** Posizione per il navigatore: [fresh] se appena misurata, altrimenti l'ultima nota (di [Location.getTime]). */
+internal class LocationFix(val location: Location, val fresh: Boolean)
+
+/** Una posizione è "di adesso" se ha al massimo questa età (getCurrentLocation non dà posizioni più vecchie). */
+private const val FRESH_MAX_AGE_MS = 30_000L
+
+/**
+ * Posizione attuale per il calcolo di un percorso: chiede sempre una misura nuova e precisa
+ * (Android la dà dalla memoria solo se di pochi secondi) e aspetta al massimo
+ * [timeoutMs]. Se non arriva, l'ultima posizione nota con [LocationFix.fresh] falso, perché si
+ * dica di che ora è. Null senza permesso, con la localizzazione spenta o senza nessuna posizione.
+ */
+@SuppressLint("MissingPermission") // permesso verificato all'inizio
+internal suspend fun Context.freshLocation(timeoutMs: Long = 15_000): LocationFix? {
+    if (!hasLocationPermission()) return null
+    val lm = getSystemService(LocationManager::class.java) ?: return null
+    if (!lm.isLocationEnabled) return null
+    val providers = enabledProviders(lm)
+    val provider = providers.firstOrNull() ?: return null
+    val request = LocationRequest.Builder(0)
+        .setQuality(LocationRequest.QUALITY_HIGH_ACCURACY)
+        .setDurationMillis(timeoutMs)
+        .build()
+    val fresh = withTimeoutOrNull(timeoutMs) {
+        suspendCancellableCoroutine<Location?> { cont ->
+            val signal = CancellationSignal()
+            cont.invokeOnCancellation { signal.cancel() }
+            lm.getCurrentLocation(provider, request, signal, mainExecutor) { location -> if (cont.isActive) cont.resume(location) }
+        }
+    }
+    if (fresh != null) {
+        saveLastLocation(fresh)
+        return LocationFix(fresh, fresh = true)
+    }
+    val last = lastKnown(lm, providers) ?: return null
+    val ageMs = (SystemClock.elapsedRealtimeNanos() - last.elapsedRealtimeNanos) / 1_000_000
+    return LocationFix(last, fresh = ageMs <= FRESH_MAX_AGE_MS)
+}
+
+private fun enabledProviders(lm: LocationManager) =
+    listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+        .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
+
+@SuppressLint("MissingPermission") // permesso verificato da chi chiama
+private fun lastKnown(lm: LocationManager, providers: List<String>): Location? =
+    providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+        .maxByOrNull { it.elapsedRealtimeNanos }
+
 @SuppressLint("MissingPermission") // permesso verificato all'inizio
 private suspend fun Context.findLocation(maxAgeMs: Long, timeoutMs: Long): Location? {
     if (!hasLocationPermission()) return null
     val lm = getSystemService(LocationManager::class.java) ?: return null
     if (!lm.isLocationEnabled) return null
-    val providers = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-        .filter { runCatching { lm.isProviderEnabled(it) }.getOrDefault(false) }
-    val lastKnown = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
-        .maxByOrNull { it.elapsedRealtimeNanos }
+    val providers = enabledProviders(lm)
+    val lastKnown = lastKnown(lm, providers)
     val ageMs = lastKnown?.let { (SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000 }
     if (lastKnown != null && ageMs != null && ageMs <= maxAgeMs) return lastKnown
     val provider = providers.firstOrNull() ?: return lastKnown

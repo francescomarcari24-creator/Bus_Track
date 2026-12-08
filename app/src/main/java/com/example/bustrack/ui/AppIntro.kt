@@ -150,6 +150,12 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(22, "1.11.2", "8 dicembre 2026", listOf(
+            ReleaseNote("Più percorsi tra cui scegliere", "Il navigatore propone almeno tre percorsi, dal più veloce al più lento; con le preferenze attive almeno due, sempre nel rispetto delle preferenze."),
+            ReleaseNote("Parti dalla palina giusta", "Se il bus passa dalla palina vicina a te non ti manda più a piedi fino a un'altra palina della stessa linea: entro 60 metri da una palina, le sue linee si prendono da lì."),
+            ReleaseNote("Posizione sempre aggiornata", "A ogni ricerca il navigatore rimisura dove ti trovi; se il GPS non risponde in tempo usa l'ultima posizione nota e ne indica l'ora."),
+            ReleaseNote("Più fluida", "Build ottimizzata e compilata per il telefono."),
+        )),
         Release(21, "1.11.1", "7 dicembre 2026", listOf(
             ReleaseNote("Bus in partenza dal capolinea", "Se il bus parte dal capolinea con qualche minuto di ritardo, l'app lo mostra in partenza e non più come già passato, negli arrivi e in navigazione."),
             ReleaseNote("Riepilogo sulla mappa", "In navigazione l'arrivo previsto, le linee e i mezzi live sono in un fumetto sottile sulla mappa, sotto il titolo."),

@@ -50,6 +50,54 @@ class RaptorTest {
     }
 
     @Test
+    fun boardsTheSameTripAtTheNearestStop() {
+        // Linea 0 -> 1 -> 2 (fermate a 2 minuti), una corsa che passa da 0 alle 8:15 (lunga attesa).
+        // Si è a 1 minuto a piedi dalla fermata 1 e a 6 minuti dalla 0, che la linea tocca prima:
+        // con la stessa corsa si deve salire alla 1, senza camminare fino alla 0.
+        val tt = timetable(3, listOf(R(listOf(0, 1, 2), listOf(0, 120, 600), listOf(8 * 3600 + 900))))
+        val j = Raptor(tt).route(sources = mapOf(0 to 8 * 3600 + 360, 1 to 8 * 3600 + 60), targets = mapOf(2 to 0))
+        val ride = j.single().legs.single() as RaptorLeg.Ride
+        assertEquals(1, ride.fromStop)
+        assertEquals(1, j.single().firstStop)
+        assertEquals(8 * 3600 + 900 + 600, j.single().arrival)
+    }
+
+    @Test
+    fun stillWalksToTheNextStopForAnEarlierTrip() {
+        // Corse alle 8:00 e alle 8:30 da 0; alla 0 si arriva alle 8:01 (persa), alla 1 alle 8:01:30 e la
+        // corsa delle 8:00 ci passa alle 8:02: lì si prende quella, non quella delle 8:30.
+        val tt = timetable(3, listOf(R(listOf(0, 1, 2), listOf(0, 120, 600), listOf(8 * 3600, 8 * 3600 + 1800))))
+        val j = Raptor(tt).route(sources = mapOf(0 to 8 * 3600 + 60, 1 to 8 * 3600 + 90), targets = mapOf(2 to 0))
+        val ride = j.single().legs.single() as RaptorLeg.Ride
+        assertEquals(1, ride.fromStop)
+        assertEquals(8 * 3600 + 600, j.single().arrival)
+    }
+
+    @Test
+    fun nearStopWinsOverChasingTheBusAhead() {
+        // Come sopra, ma la fermata 0 è "sotto casa": si prende lì la corsa delle 8:30 invece di
+        // camminare fino alla 1 per quella delle 8:00 già passata.
+        val tt = timetable(3, listOf(R(listOf(0, 1, 2), listOf(0, 120, 600), listOf(8 * 3600, 8 * 3600 + 1800))))
+        val near = booleanArrayOf(true, false, false)
+        val j = Raptor(tt).route(sources = mapOf(0 to 8 * 3600 + 60, 1 to 8 * 3600 + 90), targets = mapOf(2 to 0), nearSources = near)
+        val ride = j.single().legs.single() as RaptorLeg.Ride
+        assertEquals(0, ride.fromStop)
+        assertEquals(8 * 3600 + 1800 + 600, j.single().arrival)
+    }
+
+    @Test
+    fun nearStopDoesNotBlockOtherLines() {
+        // La fermata 0 è vicina ma la linea 3 -> 2 non ci passa: dalla 3 si prende comunque.
+        val tt = timetable(4, listOf(
+            R(listOf(0, 2), listOf(0, 600), listOf(9 * 3600)),
+            R(listOf(3, 2), listOf(0, 300), listOf(8 * 3600 + 300)),
+        ))
+        val near = booleanArrayOf(true, false, false, false)
+        val j = Raptor(tt).route(sources = mapOf(0 to 8 * 3600 + 30, 3 to 8 * 3600 + 120), targets = mapOf(2 to 0), nearSources = near)
+        assertEquals(3, (j.first().legs.single() as RaptorLeg.Ride).fromStop)
+    }
+
+    @Test
     fun departLaterKeepsArrivalWithoutLongWaits() {
         // Metro 0 -> 1 ogni 5 minuti (10 min di viaggio), poi un bus da 2 alle 10:00 dopo 2 minuti a piedi 1 -> 2.
         val metro = (0 until 30).map { 8 * 3600 + it * 300 }

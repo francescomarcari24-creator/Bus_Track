@@ -281,8 +281,21 @@ class Raptor(private val tt: Timetable) {
         maxFootSec: Int = Int.MAX_VALUE,
         /** Percorsi utilizzabili (null = tutti): per escludere metro o tram. */
         routeAllowed: BooleanArray? = null,
+        /**
+         * Fermate di partenza "sotto casa" (true = a pochi metri). I percorsi che ne toccano una si
+         * prendono solo da lì al primo mezzo, anche a costo della corsa dopo: niente camminate verso
+         * un'altra fermata della stessa linea per rincorrere un mezzo appena passato.
+         */
+        nearSources: BooleanArray? = null,
     ): List<RaptorJourney> {
         val n = tt.stopCount
+        val routeNear = nearSources?.let { near ->
+            BooleanArray(tt.routeCount).also { rn ->
+                for (s in 0 until n) if (near[s]) {
+                    for (i in tt.stopRouteStart[s] until tt.stopRouteStart[s + 1]) rn[tt.stopRoute[i]] = true
+                }
+            }
+        }
         val best = IntArray(n) { INF }
         // Etichette per giro: arrivo, tipo e dati per ricostruire.
         val arr = Array(maxRides + 1) { IntArray(n) { INF } }
@@ -336,6 +349,9 @@ class Raptor(private val tt: Timetable) {
                 routeFrom[r] = -1
                 var trip = -1
                 var boardPos = -1
+                // Da quando si è pronti a salire alla fermata di salita (per scegliere, a parità di
+                // corsa, la fermata raggiunta prima: meno strada a piedi, nessun arrivo peggiore).
+                var boardReady = INF
                 val tripFrom = tt.routeTripStart[r]
                 val tripTo = tt.routeTripStart[r + 1]
                 for (pos in start until tt.routeLength(r)) {
@@ -358,7 +374,8 @@ class Raptor(private val tt: Timetable) {
                     }
                     // Si può salire qui su una corsa più presto?
                     val ready = prev[s]
-                    if (ready < INF) {
+                    val farFromNear = k == 1 && routeNear != null && routeNear[r] && !nearSources[s]
+                    if (ready < INF && !farFromNear) {
                         val earliest = ready + if (k > 1 && kind[k - 1][s] == RIDE.toByte()) minTransferSec else 0
                         val currentDep = if (trip >= 0) tt.tripStart[trip] + off else INF
                         if (earliest < currentDep) {
@@ -372,6 +389,12 @@ class Raptor(private val tt: Timetable) {
                             if (lo < tripTo && (trip < 0 || lo < trip)) {
                                 trip = lo
                                 boardPos = pos
+                                boardReady = earliest
+                            } else if (lo == trip && earliest < boardReady) {
+                                // Stessa corsa, ma qui ci si arriva prima (es. la palina accanto invece
+                                // di quella precedente sulla linea, raggiungibile solo per l'attesa lunga).
+                                boardPos = pos
+                                boardReady = earliest
                             }
                         }
                     }

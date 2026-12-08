@@ -392,10 +392,19 @@ class NavigationModel(
         planJob = scope.launch {
             try {
                 val origin = _state.value.origin ?: run {
+                    // Senza partenza scelta: a ogni ricerca si rimisura la posizione (mai quella di
+                    // una ricerca precedente). Se adesso non arriva, l'ultima nota col suo orario.
                     _state.update { it.copy(plan = PlanStatus.Locating) }
-                    val loc = app.currentLocation()
-                    if (loc != null) {
-                        Place("La tua posizione", null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
+                    val fix = runCatching { app.freshLocation() }.getOrNull()
+                        ?.takeIf { it.fresh || System.currentTimeMillis() - it.location.time < SAVED_LOCATION_MAX_MS }
+                    if (fix != null) {
+                        val loc = fix.location
+                        val name = if (fix.fresh) "La tua posizione" else {
+                            val hhmm = java.time.Instant.ofEpochMilli(loc.time).atZone(ROME).toLocalTime()
+                                .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
+                            "La tua posizione delle $hhmm"
+                        }
+                        Place(name, null, loc.latitude, loc.longitude, PlaceKind.MY_LOCATION)
                     } else {
                         // Nessuna posizione adesso (GPS lento, al chiuso): l'ultima trovata dall'app, se
                         // è di oggi, col suo orario nel nome perché si veda da dove si parte.
