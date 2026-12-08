@@ -38,6 +38,12 @@ class StationEntrancesTest {
         assertTrue("BD15" in e.replace) // Piramide
         assertTrue("AD12" in e.replace) // Termini linea A
         assertFalse("S08409" in e.replace) // Roma Termini (FL)
+        // Roma-Lido a EUR Magliana e San Paolo: gli ingressi della metro B (stesso fabbricato),
+        // in aggiunta al punto della stazione.
+        assertEquals(3, e.byStop.getValue("RL_EURMAGLIANA").size)
+        assertEquals(4, e.byStop.getValue("RL_SANPAOLO").size)
+        assertEquals(58.0, e.byStop.getValue("RL_SANPAOLO").first { it.lat == 41.856140 }.innerMeters, 0.0)
+        assertFalse("RL_SANPAOLO" in e.replace)
         assertTrue(e.byStop.getValue("S08409").size >= 3)
         assertTrue(e.byStop.values.flatten().all { it.innerMeters in 30.0..400.0 })
     }

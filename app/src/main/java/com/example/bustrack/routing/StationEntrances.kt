@@ -54,6 +54,17 @@ class StationEntrances(val byStop: Map<String, List<StationEntrance>>, val repla
             "S08406" to listOf(StationEntrance(41.875651, 12.481967, 250.0)),
         )
 
+        /**
+         * Fermate che usano gli ingressi di altre (stesso fabbricato): a EUR Magliana e San Paolo la
+         * Roma-Lido e la metro B hanno gli stessi accessi, ma in OpenStreetMap gli ingressi sono
+         * legati solo alla metro. Per ogni ingresso si tiene il percorso interno più corto fra
+         * quelli delle fermate indicate. Si aggiungono al punto della stazione (come per le FL).
+         */
+        private val SHARED: Map<String, List<String>> = mapOf(
+            "RL_EURMAGLIANA" to listOf("BD19", "BP4"),
+            "RL_SANPAOLO" to listOf("BD17", "BP6"),
+        )
+
         @Volatile private var cached: StationEntrances? = null
 
         fun load(context: Context): StationEntrances = cached ?: synchronized(this) {
@@ -82,7 +93,13 @@ class StationEntrances(val byStop: Map<String, List<StationEntrance>>, val repla
                 if (f[4] == "1") replace += f[0]
             }
             for ((id, list) in MANUAL) byStop.getOrPut(id) { ArrayList(4) } += list
-            return StationEntrances(byStop, replace, "$version+m${MANUAL.size}")
+            for ((id, sources) in SHARED) {
+                val shared = sources.flatMap { byStop[it].orEmpty() }
+                    .groupBy { it.lat to it.lon }
+                    .map { (_, same) -> same.minBy { it.innerMeters } }
+                if (shared.isNotEmpty()) byStop.getOrPut(id) { ArrayList(4) } += shared
+            }
+            return StationEntrances(byStop, replace, "$version+m${MANUAL.size}s${SHARED.size}")
         }
     }
 }
