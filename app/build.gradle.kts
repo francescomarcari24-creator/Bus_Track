@@ -17,8 +17,8 @@ android {
         targetSdk = 37
         // Ad ogni versione pubblicata su GitHub: versionCode +1 (deve crescere per installare
         // l'aggiornamento sopra la versione precedente) e versionName aggiornato.
-        versionCode = 25
-        versionName = "1.12.1"
+        versionCode = 26
+        versionName = "1.12.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

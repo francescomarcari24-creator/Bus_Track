@@ -150,6 +150,12 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(26, "1.12.2", "8 dicembre 2026", listOf(
+            ReleaseNote("Navigatore pronto subito", "Il motore dei percorsi si prepara appena apri l'app: la prima ricerca del giorno non aspetta più."),
+            ReleaseNote("Varianti su mappa e orari", "Scelta una variante nella pagina della linea, «Mostra sulla mappa» numera le sue fermate e gli orari dal capolinea mostrano solo le sue corse."),
+            ReleaseNote("Date degli avvisi", "Ogni avviso dice fino a quando vale o in che giorni, per esempio «In vigore fino al 12/12» o «Dal 10/12 all'11/12»."),
+            ReleaseNote("Roma-Lido a EUR Magliana e San Paolo", "I tratti a piedi da e verso queste due stazioni partono dagli ingressi veri, gli stessi della metro B."),
+        )),
         Release(25, "1.12.1", "8 dicembre 2026", listOf(
             ReleaseNote("Varianti del percorso", "Nella pagina di una linea, se in quella direzione ci sono corse limitate o deviate, puoi vederne le fermate: per ognuna da dove a dove va e quante corse la fanno."),
             ReleaseNote("Fermate numerate sulla mappa", "Scegliendo una linea e una direzione, le sue fermate sulla mappa hanno il numero d'ordine lungo il percorso."),
