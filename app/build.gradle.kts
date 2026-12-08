@@ -45,7 +45,13 @@ android {
     } else null
 
     buildTypes {
+        // Etichetta della build nelle Impostazioni (fumetto in alto a destra): "DEBUG" per la debug,
+        // "PROVA" per la release del telefono di prova, nessuna per la versione pubblicata.
+        debug {
+            buildConfigField("String", "BUILD_LABEL", "\"DEBUG\"")
+        }
         release {
+            buildConfigField("String", "BUILD_LABEL", "\"PROVA\"")
             // Firmata con la chiave di debug per poterla installare sul telefono di prova sopra
             // la debug (stessa firma: preferiti e impostazioni restano). Per GitHub si usa la
             // variante "publish" qui sotto, firmata con la chiave di rilascio.
@@ -64,6 +70,7 @@ android {
             initWith(getByName("release"))
             matchingFallbacks += "release"
             signingConfig = releaseKey
+            buildConfigField("String", "BUILD_LABEL", "\"\"")
         }
     }
     compileOptions {
@@ -72,6 +79,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

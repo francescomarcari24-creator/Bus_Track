@@ -138,12 +138,12 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
                 BackLabel("Indietro")
             }
             Spacer(Modifier.weight(1f))
-            // Build di debug (molto più lenta della release): un fumetto in alto a destra per non
-            // scambiarla per quella vera dopo le prove.
-            val debuggable = remember {
-                (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            // Build di prova (debug, molto più lenta, o release del telefono di prova): un fumetto in
+            // alto a destra per non scambiarla per la versione pubblicata.
+            when (com.example.bustrack.BuildConfig.BUILD_LABEL) {
+                "DEBUG" -> BuildLabelBubble("DEBUG", "Versione di prova, più lenta", Modifier.padding(top = 8.dp))
+                "PROVA" -> BuildLabelBubble("PROVA", "Release di prova, non pubblicata", Modifier.padding(top = 8.dp))
             }
-            if (debuggable) DebugBubble(Modifier.padding(top = 8.dp))
         }
         Text("Impostazioni", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 4.dp))
 
@@ -576,9 +576,9 @@ private fun formatYmd(yyyymmdd: String): String =
     if (yyyymmdd.length == 8) "${yyyymmdd.substring(6, 8)}/${yyyymmdd.substring(4, 6)}/${yyyymmdd.substring(0, 4)}"
     else "data sconosciuta"
 
-/** Fumetto "DEBUG" (con la punta in basso a sinistra) che segnala la build di prova. */
+/** Fumetto (con la punta in basso a sinistra) che segnala una build di prova: "DEBUG" o "PROVA". */
 @Composable
-private fun DebugBubble(modifier: Modifier = Modifier) {
+private fun BuildLabelBubble(label: String, detail: String, modifier: Modifier = Modifier) {
     val tail = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
     val radius = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
     val shape = androidx.compose.foundation.shape.GenericShape { size, _ ->
@@ -602,8 +602,8 @@ private fun DebugBubble(modifier: Modifier = Modifier) {
         modifier = modifier,
     ) {
         Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp + with(androidx.compose.ui.platform.LocalDensity.current) { tail.toDp() })) {
-            Text("DEBUG", style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
-            Text("Versione di prova, più lenta", style = MaterialTheme.typography.labelSmall)
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text(detail, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
