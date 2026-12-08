@@ -59,6 +59,8 @@ data class LineState(
 data class TimetableState(
     val route: Route,
     val pattern: RoutePattern,
+    /** Variante del percorso scelta nella pagina della linea (null o tipica = percorso tipico). */
+    val variant: com.example.bustrack.gtfs.RouteVariant? = null,
     val date: java.time.LocalDate,
     val departures: Load<List<com.example.bustrack.gtfs.Departure>> = Load.Loading,
 )
@@ -536,7 +538,8 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
     /** Apre gli orari dal capolinea della linea aperta, per oggi. */
     fun openTimetable() {
         val line = _stops.value.line ?: return
-        loadTimetable(TimetableState(line.route, line.pattern, java.time.LocalDate.now(ROME)), afterOpen = true)
+        val variant = line.variants.getOrNull(line.variantIndex)?.takeIf { !it.main }
+        loadTimetable(TimetableState(line.route, line.pattern, variant = variant, date = java.time.LocalDate.now(ROME)), afterOpen = true)
     }
 
     fun setTimetableDate(date: java.time.LocalDate) {
@@ -553,7 +556,7 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
         _stops.update { it.copy(timetable = state) }
         timetableJob = viewModelScope.launch {
             if (afterOpen) delay(PAGE_OPEN_MS)
-            val result = load { repo.departures(state.pattern, state.date) }
+            val result = load { repo.departures(state.pattern, state.date, state.variant) }
             _stops.update { s -> if (s.timetable?.date == state.date) s.copy(timetable = s.timetable.copy(departures = result)) else s }
         }
     }

@@ -52,7 +52,8 @@ fun TimetableScreen(state: TimetableState, vm: TransitViewModel) {
             )
         }
         Text(
-            "Partenze programmate da ${state.pattern.fromStopName ?: "capolinea"}",
+            state.variant?.let { "Partenze programmate da ${it.fromStopName ?: "capolinea"} · solo le corse verso ${it.toStopName ?: "il suo capolinea"} di questa variante" }
+                ?: "Partenze programmate da ${state.pattern.fromStopName ?: "capolinea"}",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.padding(top = 8.dp),
         )

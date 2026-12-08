@@ -275,12 +275,45 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             }
         }
         val trips = HashMap<List<String>, Int>()
+        val profiles = HashMap<List<String>, MutableList<Long>>()
         byProfile.forEach { (profile, stops) ->
             val seq = stops.values.toList()
             trips[seq] = (trips[seq] ?: 0) + tripsByProfile.getValue(profile)
+            profiles.getOrPut(seq) { ArrayList() } += profile
         }
         val names = HashMap<String, String?>()
         return routeVariants(pattern.stopIds, trips, stopName = { id -> names.getOrPut(id) { stop(id)?.name } })
+            .map { it.copy(profileIds = profiles[it.stopIds].orEmpty()) }
+    }
+
+    /**
+     * Partenze programmate di una variante del percorso ([RouteVariant.profileIds]) dalla sua prima
+     * fermata nel giorno di servizio [date]: solo le corse che fanno proprio quel percorso.
+     */
+    fun departuresOfVariant(variant: RouteVariant, date: LocalDate): List<Departure> {
+        val first = variant.stopIds.firstOrNull() ?: return emptyList()
+        if (variant.profileIds.isEmpty()) return emptyList()
+        val base = date.atTime(LocalTime.NOON).atZone(ROME).minusHours(12).toEpochSecond()
+        val dateKey = date.year * 10000 + date.monthValue * 100 + date.dayOfMonth
+        return variant.profileIds.chunked(400).flatMap { chunk ->
+            db.rawQuery(
+                """
+                SELECT t.trip_id, t.headsign, t.start_sec + ps.offset_sec AS sec
+                FROM trips t
+                JOIN profile_stops ps ON ps.stop_id = ? AND ps.profile_id = t.profile_id AND ps.idx = 0
+                JOIN calendar_dates c ON c.service_id = t.service_id AND c.date = CAST(? AS INTEGER)
+                WHERE t.profile_id IN (${chunk.joinToString(",") { "?" }})
+                """.trimIndent(),
+                arrayOf(first, dateKey.toString()) + chunk.map { it.toString() },
+            ).use { c ->
+                buildList {
+                    while (c.moveToNext()) add(Departure(c.getString(0), base + c.getLong(2), c.getStringOrNull(1)))
+                }
+            }
+        }
+            .sortedBy { it.time }
+            // Versioni sovrapposte dell'orario: stessa ora e destinazione = una sola partenza.
+            .distinctBy { it.time to it.headsign }
     }
 
     /** Fermate nell'ordine dato; gli id sconosciuti vengono saltati. */

@@ -103,7 +103,7 @@ private val ROME = ZoneId.of("Europe/Rome")
 internal val HHMM = DateTimeFormatter.ofPattern("HH:mm").withZone(ROME)
 
 /** Mostra una linea (per numero) sulla scheda Mappa, con il suo tracciato (usato dalla schermata della linea). */
-internal val LocalShowLineOnMap = staticCompositionLocalOf<(label: String, directionId: Int, headsign: String?) -> Unit> { { _, _, _ -> } }
+internal val LocalShowLineOnMap = staticCompositionLocalOf<(label: String, directionId: Int, headsign: String?, stopIds: List<String>?) -> Unit> { { _, _, _, _ -> } }
 
 /** Torna alla scheda precedente (come il gesto indietro tra le schede). */
 internal val LocalTabBack = staticCompositionLocalOf<() -> Unit> { {} }
@@ -232,8 +232,8 @@ fun BusTrackApp(vm: TransitViewModel = viewModel()) {
     }
     // Dalla linea: apre la scheda Mappa (livello bus) filtrata su quella linea, con inquadratura sul tracciato.
     val showLineOnMap = remember(vm) {
-        { label: String, directionId: Int, headsign: String? ->
-            scrollMemory.mapLineChoice = MapLineChoice(label, directionId, headsign)
+        { label: String, directionId: Int, headsign: String?, stopIds: List<String>? ->
+            scrollMemory.mapLineChoice = MapLineChoice(label, directionId, headsign, stopIds)
             scrollMemory.vehiclesFilter = label
             scrollMemory.vehiclesShowMap = true
             scrollMemory.mapShowStops = false
@@ -1039,10 +1039,12 @@ private fun VehiclesScreen(vm: TransitViewModel) {
     }
     // Fermate: con una direzione scelta solo quelle del suo percorso.
     val choicePattern = lineChoice?.let { c -> linePatterns.firstOrNull { it.directionId == c.directionId } }
-    val shownStopIds = choicePattern?.stopIds?.toSet() ?: stopIds
+    // Fermate del percorso scelto: la variante aperta nella pagina della linea, o il percorso tipico.
+    val choiceStops = lineChoice?.stopIds ?: choicePattern?.stopIds
+    val shownStopIds = choiceStops?.toSet() ?: stopIds
     // Con una direzione scelta le fermate si numerano nell'ordine del percorso (1 = capolinea di partenza).
-    val stopOrder = remember(choicePattern) {
-        choicePattern?.stopIds?.let { ids ->
+    val stopOrder = remember(choiceStops) {
+        choiceStops?.let { ids ->
             buildMap { ids.forEachIndexed { i, id -> putIfAbsent(id, i + 1) } }
         }
     }
@@ -1106,11 +1108,13 @@ private fun VehiclesScreen(vm: TransitViewModel) {
             // la stessa quando si passa da bus a fermate: cambia solo il livello mostrato.
             val updatedAt = (state as? Load.Ready)?.fetchedAt?.let { HHMM.format(Instant.ofEpochMilli(it)) }
             val total = shownStopIds?.size ?: mapStops.size
-            val direction = lineChoice?.headsign?.let { "Direzione → $it · " }.orEmpty()
+            val direction = lineChoice?.headsign?.let { "Direzione → $it · " }.orEmpty() +
+                if (lineChoice?.stopIds != null) "variante · " else ""
             val status = direction + when {
                 showStops && mapStops.isEmpty() -> "Carico le fermate…"
                 showStops -> "$total fermate" + (if (filter.isBlank()) (if (showCotral) " Cotral" else "") else " della linea ${filter.trim()}") +
-                    " · tocca un gruppo per ingrandire"
+                    // Le fermate numerate di un percorso non si raggruppano mai.
+                    if (stopOrder != null && navJourney == null) " in ordine di percorso" else " · tocca un gruppo per ingrandire"
                 state is Load.Failed -> "Posizioni dei mezzi non disponibili"
                 state !is Load.Ready -> "Carico i mezzi…"
                 vehicles.isEmpty() -> "Nessun mezzo in servizio" + (updatedAt?.let { " · aggiornato alle $it" } ?: "")
@@ -1468,6 +1472,16 @@ internal fun AlertCard(a: ServiceAlert) {
                 }
             }
             Text(a.header, style = MaterialTheme.typography.titleSmall)
+            // Giorni di validità (es. avvisi Trenitalia su una notte o un periodo di lavori).
+            val validity = remember(a) { a.validityLabel(System.currentTimeMillis() / 1000) }
+            validity?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
             a.description?.let {
                 Text(
                     it,

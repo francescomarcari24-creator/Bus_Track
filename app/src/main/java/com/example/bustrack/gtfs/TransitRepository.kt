@@ -60,8 +60,10 @@ class TransitRepository(private val context: Context) {
     suspend fun route(routeId: String): Route? =
         withContext(Dispatchers.IO) { static().route(routeId) }
 
-    suspend fun departures(pattern: RoutePattern, date: java.time.LocalDate): List<Departure> =
+    /** Partenze dal capolinea: del percorso tipico, o solo della [variant] se indicata (non tipica). */
+    suspend fun departures(pattern: RoutePattern, date: java.time.LocalDate, variant: RouteVariant? = null): List<Departure> =
         withContext(Dispatchers.IO) {
+            if (variant != null && !variant.main) return@withContext static().departuresOfVariant(variant, date)
             val first = pattern.stopIds.firstOrNull() ?: return@withContext emptyList()
             static().departuresFromFirstStop(pattern.routeId, pattern.directionId, first, date)
         }

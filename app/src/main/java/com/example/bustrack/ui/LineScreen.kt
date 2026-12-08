@@ -105,7 +105,9 @@ fun LineScreen(line: LineState, vm: TransitViewModel) {
             val showOnMap = LocalShowLineOnMap.current
             // Tasti tondi come quelli delle impostazioni e delle preferenze, con spazi uguali.
             RoundIconButton(R.drawable.ic_map, "Mostra la linea sulla mappa") {
-                showOnMap(line.route.label, line.pattern.directionId, line.pattern.headsign)
+                // Con una variante scelta, sulla mappa le sue fermate (numerate) invece di quelle tipiche.
+                val variant = line.variants.getOrNull(line.variantIndex)?.takeIf { !it.main }
+                showOnMap(line.route.label, line.pattern.directionId, line.pattern.headsign, variant?.stopIds)
             }
             Spacer(Modifier.width(RoundButtonGap))
             RoundIconButton(R.drawable.ic_schedule, "Orari di partenza dal capolinea", vm::openTimetable)

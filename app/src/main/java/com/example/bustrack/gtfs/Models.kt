@@ -99,6 +99,8 @@ data class RouteVariant(
     val toStopName: String?,
     /** Il percorso tipico stesso (primo dell'elenco). */
     val main: Boolean = false,
+    /** Profili d'orario (trips.profile_id) delle corse che fanno questo percorso, per le partenze. */
+    val profileIds: List<Long> = emptyList(),
 )
 
 /**
@@ -296,6 +298,47 @@ data class ServiceAlert(
         activePeriods.isEmpty() || activePeriods.any { (start, end) ->
             (start == null || epochSeconds >= start) && (end == null || epochSeconds <= end)
         }
+
+    /**
+     * Validità da mostrare nella scheda dell'avviso, rispetto ad adesso ([now], epoch secondi):
+     * «In vigore fino al 12/12», «Dal 10/12 al 12/12», «Il 9/12», con le date successive se ce ne
+     * sono. Null senza periodi, per un avviso senza fine o con una fine lontana più di un anno.
+     */
+    fun validityLabel(now: Long, zone: java.time.ZoneId = java.time.ZoneId.of("Europe/Rome")): String? {
+        fun day(epoch: Long) = java.time.Instant.ofEpochSecond(epoch).atZone(zone).toLocalDate()
+        fun fmt(d: java.time.LocalDate) = "${d.dayOfMonth}/${d.monthValue}"
+        // Preposizione articolata davanti alla data: «dal 10/12» ma «dall'8/12», «l'11/12».
+        fun art(prep: String, d: java.time.LocalDate): String {
+            val elided = d.dayOfMonth == 8 || d.dayOfMonth == 11
+            val p = when (prep) {
+                "il" -> if (elided) "l'" else "il "
+                "dal" -> if (elided) "dall'" else "dal "
+                "al" -> if (elided) "all'" else "al "
+                else -> "$prep "
+            }
+            return p + fmt(d)
+        }
+        // Fine del periodo: l'ultimo secondo che vale (una fine a mezzanotte è del giorno prima).
+        fun lastDay(end: Long) = day(end - 1)
+        fun range(start: Long, end: Long): String {
+            val a = day(start); val b = lastDay(end)
+            return if (!b.isAfter(a)) art("il", a) else "${art("dal", a)} ${art("al", b)}"
+        }
+        val current = activePeriods.firstOrNull { (s, e) -> (s == null || now >= s) && (e == null || now <= e) }
+        val next = activePeriods.filter { (s, _) -> s != null && s > now }.sortedBy { it.first }
+        val far = now + 366L * 24 * 3600
+        val nextText = next.firstOrNull()?.let { (s, e) ->
+            if (e == null || e > far) art("dal", day(s!!)) else range(s!!, e)
+        }
+        val more = if (next.size > 1) " e altre date" else ""
+        if (current != null) {
+            val end = current.second ?: return null
+            if (end > far) return null
+            val head = "In vigore fino " + art("al", lastDay(end))
+            return if (nextText != null) "$head · poi $nextText$more" else head
+        }
+        return nextText?.let { it.replaceFirstChar(Char::uppercase) + more }
+    }
 }
 
 data class RealtimeSnapshot<T>(

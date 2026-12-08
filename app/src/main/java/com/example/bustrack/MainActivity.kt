@@ -97,6 +97,18 @@ class MainActivity : ComponentActivity() {
         com.example.bustrack.widget.StopWidgetWorker.runNowIfAny(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Motore dei percorsi preparato all'apertura (e al ritorno nell'app, se intanto è cambiato
+        // il giorno): la prima ricerca del giorno nel navigatore non aspetta i ~8 s della
+        // costruzione degli orari. Dopo un attimo, per non rallentare l'apertura; se è già pronto
+        // non fa nulla.
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(ENGINE_PREPARE_DELAY_MS)
+            com.example.bustrack.ui.NavigationModel.get(application).prepareEngine()
+        }
+    }
+
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         intent.getStringExtra(EXTRA_OPEN_STOP_ID)?.let { PendingStopOpen.stopId.value = it }
@@ -110,6 +122,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        /** Attesa dopo l'apertura prima di preparare il motore dei percorsi (lascia finire l'animazione). */
+        private const val ENGINE_PREPARE_DELAY_MS = 1_500L
         /** Id della fermata da aprire all'avvio (dal widget). */
         const val EXTRA_OPEN_STOP_ID = "open_stop_id"
         /** Apre la scheda Avvisi (dalle notifiche degli avvisi sui preferiti). */

@@ -85,6 +85,7 @@ class ScrollMemory {
 }
 
 /** Linea e direzione (con capolinea) scelte nella schermata della linea e mostrate sulla mappa. */
-data class MapLineChoice(val label: String, val directionId: Int, val headsign: String?)
+/** Linea e direzione scelte per la mappa; [stopIds] = fermate di una variante (null = percorso tipico). */
+data class MapLineChoice(val label: String, val directionId: Int, val headsign: String?, val stopIds: List<String>? = null)
 
 val LocalScrollMemory = staticCompositionLocalOf { ScrollMemory() }
