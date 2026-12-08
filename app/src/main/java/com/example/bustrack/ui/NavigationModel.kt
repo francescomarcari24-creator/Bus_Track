@@ -332,6 +332,24 @@ class NavigationModel(
     private var suggestJob: Job? = null
     private var planJob: Job? = null
 
+    /** Quando è finito l'ultimo calcolo (ms), per ricalcolare i risultati vecchi ([refreshIfStale]). */
+    @Volatile private var plannedAtMs = 0L
+
+    /**
+     * Risultati dalla posizione attuale ormai vecchi (più di [STALE_PLAN_MS]): si ricalcolano, quindi
+     * rimisurando la posizione. Lo chiama la scheda Nav quando torna visibile o l'app torna in primo
+     * piano: chi si è spostato nel frattempo non vede percorsi dal punto di prima.
+     */
+    fun refreshIfStale() {
+        val s = _state.value
+        if (s.active != null || s.origin != null || s.destination == null) return
+        if (s.plan !is PlanStatus.Ready && s.plan !is PlanStatus.Failed) return
+        if (planJob?.isActive == true) return
+        if (System.currentTimeMillis() - plannedAtMs < STALE_PLAN_MS) return
+        Log.d(TAG, "Risultati vecchi dalla posizione attuale: ricalcolo")
+        plan()
+    }
+
     /** Carica in anticipo grafo pedonale e orari del giorno (non fa nulla se sono già pronti). */
     fun prepareEngine() {
         scope.launch { runCatching { RoutingEngine.prepare(app) }.onFailure { Log.e(TAG, "Motore percorsi", it) } }
@@ -421,6 +439,7 @@ class NavigationModel(
                 }
                 _state.update { it.copy(plan = PlanStatus.Preparing) }
                 val status = compute(origin, dest, _time.value) { _state.update { it.copy(plan = PlanStatus.Searching) } }
+                plannedAtMs = System.currentTimeMillis()
                 _state.update { it.copy(plan = status) }
                 if (startWhenReady) {
                     startWhenReady = false
@@ -726,14 +745,15 @@ class NavigationModel(
     fun rerouteNow() {
         val journey = _state.value.active ?: return
         if (rerouting) return
-        val loc = lastLocation?.takeIf { System.currentTimeMillis() - it.time < 2 * 60_000 }
+        // L'ultima posizione della navigazione solo se di pochi secondi fa, altrimenti una misura nuova.
+        val loc = lastLocation?.takeIf { System.currentTimeMillis() - it.time < 30_000 }
         if (loc != null) {
             reroute(journey, loc, "su tua richiesta")
             return
         }
         scope.launch {
             _rerouting.value = true
-            val fresh = runCatching { app.currentLocation() }.getOrNull()
+            val fresh = runCatching { app.freshLocation() }.getOrNull()?.takeIf { it.fresh }?.location
             _rerouting.value = false
             if (fresh != null) reroute(journey, fresh, "su tua richiesta")
             else _state.update { it.copy(reroute = RerouteNotice(System.currentTimeMillis() / 1000, "posizione non disponibile, percorso invariato")) }
@@ -1124,6 +1144,8 @@ class NavigationModel(
         private val ROME: java.time.ZoneId = java.time.ZoneId.of("Europe/Rome")
         /** Ultima posizione dell'app usabile come partenza quando adesso non se ne trova una: 6 ore. */
         private const val SAVED_LOCATION_MAX_MS = 6 * 3600_000L
+        /** Oltre questa età i percorsi dalla posizione attuale si ricalcolano tornando sulla scheda. */
+        private const val STALE_PLAN_MS = 2 * 60_000L
         /** Entro questa distanza da Casa (o Lavoro) quella meta non si propone. */
         private const val SHORTCUT_NEAR_M = 500.0
 

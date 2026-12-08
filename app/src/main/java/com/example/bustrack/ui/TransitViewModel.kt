@@ -269,7 +269,9 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
             // Durante un aggiornamento resta visibile l'elenco precedente (con la rotellina sul tasto).
             if (_nearby.value !is NearbyState.Ready) _nearby.value = NearbyState.Locating
             tracked(REFRESH_NEARBY, manual) {
-                val location = context.currentLocation()
+                // Sempre una misura nuova; se non arriva, l'ultima nota (con la sua ora nell'intestazione).
+                val fix = context.freshLocation()
+                val location = fix?.location
                 if (location == null) {
                     if (_nearby.value !is NearbyState.Ready) _nearby.value = NearbyState.NoFix
                     return@tracked
@@ -280,7 +282,12 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
                     .map { (stop, meters) ->
                         NearbyStop(stop, meters.toInt(), runCatching { repo.routesForStop(stop.id) }.getOrDefault(emptyList()))
                     }
-                _nearby.value = NearbyState.Ready(near, radius, location.takeIf { it.hasAccuracy() }?.accuracy?.toInt())
+                _nearby.value = NearbyState.Ready(
+                    near, radius, location.takeIf { it.hasAccuracy() }?.accuracy?.toInt(),
+                    // Ora della posizione, non della ricerca; con una posizione vecchia si riprova al ritorno.
+                    fetchedAt = location.time.takeIf { it > 0 } ?: System.currentTimeMillis(),
+                    fetchedAtElapsed = if (fix.fresh) SystemClock.elapsedRealtime() else 0L,
+                )
             }
         }
     }

@@ -105,4 +105,45 @@ class RoutePlannerOptionsTest {
         val j = plan(PlanOptions(noMetro = true, noTram = true), routeType = intArrayOf(3, 1, 0))
         assertEquals(listOf("a1", "a2"), j.map { it.trips() })
     }
+
+    @Test
+    fun arriveByBoardsAtTheNearStop() {
+        // Partenza sulla fermata "a" (0 m); "b" è 300 m più in là a piedi ma la linea ci passa 10 minuti
+        // dopo: cercando la partenza più tardi si camminerebbe fino a "b". Con «arrivo entro» si sale
+        // comunque ad "a", sotto casa (stessa corsa, stesso arrivo).
+        val tt = Timetable(
+            stopCount = 3,
+            routeStopStart = intArrayOf(0, 3),
+            routeStops = intArrayOf(0, 1, 2), // a, b, meta
+            routeOffsets = intArrayOf(0, 600, 1200),
+            routeTripStart = intArrayOf(0, 1),
+            tripStart = intArrayOf(8 * 3600 + 1800),
+            tripRef = intArrayOf(0),
+            footStart = intArrayOf(0, 0, 0, 0),
+            footTo = IntArray(0),
+            footSec = IntArray(0),
+        )
+        val day = DayTimetable(
+            date = LocalDate.of(2026, 12, 8), timetable = tt,
+            stopIds = arrayOf("a", "b", "meta"), stopIndex = mapOf("a" to 0, "b" to 1, "meta" to 2),
+            trips = arrayOf(TripInfo("t1", "A", null)), routeType = intArrayOf(3), footSecFlat = IntArray(0),
+        )
+        val graph = WalkGraph(
+            nodeLat = doubleArrayOf(41.90, 41.9027, 41.95),
+            nodeLon = doubleArrayOf(12.50, 12.50, 12.50),
+            edgeA = intArrayOf(0), edgeB = intArrayOf(1), edgeLength = floatArrayOf(300f),
+            edgeName = intArrayOf(0), edgeKind = ByteArray(1), names = arrayOf("Via A"),
+        )
+        val planner = RoutePlanner(
+            graph, day,
+            stopLat = doubleArrayOf(41.90, 41.9027, 41.95), stopLon = doubleArrayOf(12.50, 12.50, 12.50),
+            dayStartEpoch = 0, stopNode = intArrayOf(0, 1, 2), stopNodeGap = doubleArrayOf(0.0, 0.0, 0.0),
+        )
+        val j = (planner.plan(41.90, 12.50, 41.95, 12.50, 9 * 3600L, PlanOptions(), arriveBy = true) as RoutePlanner.Result.Journeys)
+            .journeys.first()
+        val ride = j.legs.filterIsInstance<JourneyLeg.Ride>().single()
+        assertEquals("a", ride.fromStopId)
+        assertEquals(listOf("a", "b", "meta"), ride.stopIds)
+        assertEquals(8 * 3600L + 1800, ride.departure)
+    }
 }

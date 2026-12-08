@@ -241,7 +241,8 @@ class RoutePlanner(
          * Viaggi coi mezzi senza le linee [banned]; [at] (secondi dalla mezzanotte degli orari) è
          * l'ora di partenza, o con [arriveBy] l'ora entro cui arrivare.
          */
-        // Fermate a pochi metri dalla partenza (solo in partenza: con «arrivo entro» si cerca a ritroso).
+        // Fermate a pochi metri dalla partenza: in partenza le usa RAPTOR (nearSources); con «arrivo
+        // entro» (ricerca a ritroso) si sistema la salita dopo, con boardAtNear.
         val nearOrNull = near.takeIf { n -> n.any { it } }
         fun search(banned: Set<String> = emptySet(), at: Int = now): List<PlannedJourney> {
             val routes = if (banned.isEmpty()) allowed else BooleanArray(tt.routeCount) { r ->
@@ -255,7 +256,7 @@ class RoutePlanner(
             } else {
                 val sources = egress.mapValues { (_, w) -> w - at }
                 revRaptor!!.route(sources, access, maxRides = maxRides, maxFootSec = maxFootSec, routeAllowed = routes)
-                    .mapNotNull { toJourney(tt, rev.toForward(tt, it), walks, Long.MIN_VALUE, stairs) }
+                    .mapNotNull { toJourney(tt, boardAtNear(tt, rev.toForward(tt, it), near, access), walks, Long.MIN_VALUE, stairs) }
             }
         }
 
@@ -382,6 +383,33 @@ class RoutePlanner(
                     com.example.bustrack.gtfs.serviceGroup(t.serviceId) in g
             },
         )
+    }
+
+    /**
+     * Con «arrivo entro»: la ricerca a ritroso cerca la partenza più tardi, e può far camminare fino a
+     * una fermata più avanti della stessa corsa per uscire qualche minuto dopo. Se la prima corsa passa
+     * anche da una fermata [near] (a pochi metri dalla partenza) prima della discesa, si sale lì: stessa
+     * corsa e stesso arrivo, niente camminata (si esce solo un po' prima).
+     */
+    private fun boardAtNear(tt: Timetable, j: RaptorJourney, near: BooleanArray, access: Map<Int, Int>): RaptorJourney {
+        val first = j.legs.firstOrNull() as? RaptorLeg.Ride ?: return j
+        if (near[first.fromStop]) return j
+        var bestPos = -1
+        var bestWalk = Int.MAX_VALUE
+        for (pos in 0 until first.alightPos) {
+            val s = tt.stopAt(first.route, pos)
+            if (!near[s]) continue
+            val w = access[s] ?: continue
+            if (w < bestWalk) { bestWalk = w; bestPos = pos }
+        }
+        if (bestPos < 0) return j
+        val s = tt.stopAt(first.route, bestPos)
+        val ride = first.copy(
+            fromStop = s,
+            boardPos = bestPos,
+            departure = tt.tripStart[first.trip] + tt.offsetAt(first.route, bestPos),
+        )
+        return j.copy(firstStop = s, legs = listOf(ride) + j.legs.drop(1))
     }
 
     /** Punti di aggancio della fermata al grafo: incrocio e metri fino alla fermata (più d'uno per le stazioni con altri accessi). */

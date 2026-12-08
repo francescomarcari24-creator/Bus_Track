@@ -77,6 +77,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.example.bustrack.favorites.Favorite
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import com.example.bustrack.ui.theme.CardCorner
 import com.example.bustrack.ui.theme.LiveTheme
@@ -1524,12 +1526,36 @@ private fun AutoScrollRow(content: @Composable androidx.compose.foundation.layou
             toEnd = !toEnd
         }
     }
+    // Sfumatura ai bordi, solo dal lato dove la riga continua (le etichette non finiscono tagliate di netto).
+    val fadePx = with(density) { AUTO_SCROLL_FADE.toPx() }
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxWidth().horizontalScroll(state),
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val left = if (state.value > 0) fadePx else 0f
+                val right = if (state.value < state.maxValue) fadePx else 0f
+                if (left == 0f && right == 0f) return@drawWithContent
+                val w = size.width
+                drawRect(
+                    brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                        0f to Color.Transparent.takeIf { left > 0f }.let { it ?: Color.Black },
+                        (left / w) to Color.Black,
+                        (1f - right / w) to Color.Black,
+                        1f to Color.Transparent.takeIf { right > 0f }.let { it ?: Color.Black },
+                    ),
+                    blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                )
+            }
+            .horizontalScroll(state),
         content = content,
     )
 }
+
+/** Larghezza della sfumatura ai bordi di [AutoScrollRow]. */
+private val AUTO_SCROLL_FADE = 24.dp
 
 /** Preferiti nella schermata iniziale (mostrati quando la ricerca è vuota). */
 private fun LazyListScope.favoritesSection(favorites: FavoritesState, vm: TransitViewModel, reorder: ReorderState) {

@@ -168,7 +168,14 @@ fun RoutePlannerScreen(vm: TransitViewModel) {
             // Avvisi di servizio per i percorsi e Casa/Lavoro secondo la posizione attuale.
             vm.ensureAlerts()
             nav.refreshShortcuts()
+            // Percorsi dalla posizione attuale calcolati da un po': si rifanno da dove si è adesso.
+            nav.refreshIfStale()
         }
+    }
+    // Anche tornando all'app con la scheda già aperta (es. dopo essersi spostati col telefono in tasca).
+    androidx.lifecycle.compose.LifecycleResumeEffect(onScreen) {
+        if (onScreen) nav.refreshIfStale()
+        onPauseOrDispose { }
     }
     val alerts = (vm.alerts.collectAsStateWithLifecycle().value as? Load.Ready)?.value.orEmpty()
     val shortcuts by nav.shortcuts.collectAsStateWithLifecycle()

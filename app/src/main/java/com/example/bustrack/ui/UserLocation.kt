@@ -23,8 +23,9 @@ internal fun Context.isLocationEnabled(): Boolean =
 /**
  * Posizione dell'utente con il motore di Android (niente Play Services, come la mappa).
  * Se c'è una posizione nota di meno di [maxAgeMs] usa quella (risposta immediata), altrimenti
- * ne chiede una nuova e aspetta al massimo [timeoutMs]; in mancanza ripiega sull'ultima nota.
- * Null senza permesso, con la localizzazione spenta o se non arriva nessuna posizione.
+ * ne chiede una nuova e aspetta al massimo [timeoutMs]. Null senza permesso, con la localizzazione
+ * spenta o se non arriva nessuna posizione: mai una posizione più vecchia di [maxAgeMs] spacciata
+ * per attuale (chi chiama ripiega su [lastSavedLocation], che ha la sua ora).
  */
 @SuppressLint("MissingPermission") // permesso verificato all'inizio
 internal suspend fun Context.currentLocation(maxAgeMs: Long = 120_000, timeoutMs: Long = 15_000): Location? =
@@ -114,5 +115,5 @@ private suspend fun Context.findLocation(maxAgeMs: Long, timeoutMs: Long): Locat
             lm.getCurrentLocation(provider, signal, mainExecutor) { location -> if (cont.isActive) cont.resume(location) }
         }
     }
-    return fresh ?: lastKnown
+    return fresh
 }

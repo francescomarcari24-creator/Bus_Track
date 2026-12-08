@@ -133,8 +133,17 @@ private fun SettingsScreen(onBack: () -> Unit, onShow: (com.example.bustrack.ui.
             .verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 32.dp),
     ) {
-        TextButton(onClick = onBack, contentPadding = BackButtonPadding, modifier = Modifier.padding(top = 8.dp)) {
-            BackLabel("Indietro")
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = onBack, contentPadding = BackButtonPadding, modifier = Modifier.padding(top = 8.dp)) {
+                BackLabel("Indietro")
+            }
+            Spacer(Modifier.weight(1f))
+            // Build di debug (molto più lenta della release): un fumetto in alto a destra per non
+            // scambiarla per quella vera dopo le prove.
+            val debuggable = remember {
+                (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+            }
+            if (debuggable) DebugBubble(Modifier.padding(top = 8.dp))
         }
         Text("Impostazioni", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(start = 4.dp))
 
@@ -566,3 +575,35 @@ private fun checkMessage(info: WorkInfo?): String? = when (info?.state) {
 private fun formatYmd(yyyymmdd: String): String =
     if (yyyymmdd.length == 8) "${yyyymmdd.substring(6, 8)}/${yyyymmdd.substring(4, 6)}/${yyyymmdd.substring(0, 4)}"
     else "data sconosciuta"
+
+/** Fumetto "DEBUG" (con la punta in basso a sinistra) che segnala la build di prova. */
+@Composable
+private fun DebugBubble(modifier: Modifier = Modifier) {
+    val tail = with(androidx.compose.ui.platform.LocalDensity.current) { 8.dp.toPx() }
+    val radius = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
+    val shape = androidx.compose.foundation.shape.GenericShape { size, _ ->
+        // Corpo arrotondato sopra, punta che scende a sinistra.
+        val body = size.height - tail
+        addRoundRect(
+            androidx.compose.ui.geometry.RoundRect(
+                0f, 0f, size.width, body,
+                androidx.compose.ui.geometry.CornerRadius(radius, radius),
+            )
+        )
+        moveTo(radius, body - 1f)
+        lineTo(radius * 0.6f, size.height)
+        lineTo(radius + tail * 1.6f, body - 1f)
+        close()
+    }
+    androidx.compose.material3.Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        modifier = modifier,
+    ) {
+        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 6.dp + with(androidx.compose.ui.platform.LocalDensity.current) { tail.toDp() })) {
+            Text("DEBUG", style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text("Versione di prova, più lenta", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}

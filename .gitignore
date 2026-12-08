@@ -21,3 +21,6 @@ keystore.properties
 
 # Python
 __pycache__/
+
+# Note locali su debug e prove sul telefono
+note-debug.md
