@@ -168,7 +168,7 @@ class RoutePlanner(
         val raptor = if (tt === day.timetable) this.raptor else Raptor(tt)
 
         // Evita le scale: ogni metro di scale vale come 15 metri di strada.
-        val stairs = if (options.avoidStairs) 15.0 else 1.0
+        val stairs = if (options.avoidStairs) WalkGraph.STAIRS_PENALTY else 1.0
         val fromTree = fromNode?.let { graph.shortestFrom(it, maxOf(accessMax, walkOnlyMax), stairs) }
         val toTree = toNode?.let { graph.shortestFrom(it, accessMax, stairs) }
 

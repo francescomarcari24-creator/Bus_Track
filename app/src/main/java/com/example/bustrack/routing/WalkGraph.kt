@@ -114,6 +114,12 @@ class WalkGraph(
     }
 
     companion object {
+        /**
+         * Peso delle scale con «Evita le scale»: un metro di scale vale come questi metri di strada
+         * (stesso valore di STAIRS_PENALTY in tools/walk_db_to_bin.py).
+         */
+        const val STAIRS_PENALTY = 15.0
+
         /** Tipo di tratto "scale" (vedi KIND in tools/build_walk_graph.py). */
         const val KIND_STEPS: Byte = 1
     }

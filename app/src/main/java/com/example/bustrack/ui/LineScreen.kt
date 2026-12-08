@@ -11,6 +11,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.FilterChip
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -160,6 +165,7 @@ fun LineScreen(line: LineState, vm: TransitViewModel) {
         if (line.patterns.size > 1) {
             TextButton(onClick = vm::switchDirection, contentPadding = BackButtonPadding) { Text("⇄ Cambia direzione") }
         }
+        if (line.variants.isNotEmpty()) VariantPicker(line.variants, line.variantIndex, vm::selectVariant)
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         // Un solo elenco fino in fondo allo schermo: avvisi della linea (se ci sono), poi le fermate.
         LazyColumn(state = listState, contentPadding = PaddingValues(bottom = LocalBottomBarInset.current)) {
@@ -175,6 +181,39 @@ fun LineScreen(line: LineState, vm: TransitViewModel) {
             }
         }
     }
+}
+
+/**
+ * Scelta del percorso della direzione: tipico o una delle varianti (corse limitate o deviate), con
+ * sotto da dove a dove va, quante fermate e che parte delle corse lo fa.
+ */
+@Composable
+private fun VariantPicker(variants: List<com.example.bustrack.gtfs.RouteVariant>, selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Numerate solo se ce n'è più d'una dello stesso tipo ("Deviata 1", "Deviata 2").
+        val limitedTotal = variants.count { !it.main && it.limited }
+        val deviatedTotal = variants.count { !it.main && !it.limited }
+        var limited = 0
+        var deviated = 0
+        variants.forEachIndexed { i, v ->
+            val label = when {
+                v.main -> "Principale"
+                v.limited -> "Limitata" + if (limitedTotal > 1) " ${++limited}" else ""
+                else -> "Deviata" + if (deviatedTotal > 1) " ${++deviated}" else ""
+            }
+            FilterChip(selected = i == selected, onClick = { onSelect(i) }, label = { Text(label) })
+        }
+    }
+    val v = variants.getOrNull(selected) ?: return
+    val percent = (v.share * 100).let { if (it < 1) "meno dell'1%" else "il ${it.roundToInt()}%" }
+    Text(
+        "Da ${v.fromStopName ?: "?"} a ${v.toStopName ?: "?"} · ${v.stopIds.size} fermate · $percent delle corse",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

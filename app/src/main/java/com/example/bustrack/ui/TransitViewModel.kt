@@ -45,6 +45,10 @@ data class LineState(
     val patterns: List<RoutePattern>,
     val pattern: RoutePattern,
     val stops: List<Stop> = emptyList(),
+    /** Percorso tipico seguito dalle varianti (vuoto se la direzione ne ha uno solo). */
+    val variants: List<com.example.bustrack.gtfs.RouteVariant> = emptyList(),
+    /** Percorso mostrato fra [variants] (0 = tipico). */
+    val variantIndex: Int = 0,
     /** Mezzi della linea in questa direzione (null = non ancora caricati). */
     val vehicles: Load<List<VehiclePosition>> = Load.Idle,
     /** Identifica questa apertura: riaprire la linea riparte da capo (scorrimento compreso). */
@@ -431,6 +435,27 @@ class TransitViewModel(app: Application) : AndroidViewModel(app) {
             delay(PAGE_OPEN_MS)
             val stops = runCatching { repo.stopsInOrder(pattern.stopIds) }.getOrDefault(emptyList())
             _stops.update { s -> s.copy(line = s.line?.copy(stops = stops, vehicles = Load.Loading)) }
+            // Varianti del percorso (limitate, deviate): dopo le fermate, non le rallentano.
+            viewModelScope.launch {
+                val variants = runCatching { repo.routeVariants(pattern) }
+                    .onFailure { android.util.Log.w("BusTrack", "Varianti della linea ${route.label}", it) }
+                    .getOrDefault(emptyList())
+                _stops.update { s -> s.line?.takeIf { it.pattern == pattern }?.let { s.copy(line = it.copy(variants = variants)) } ?: s }
+            }
+        }
+    }
+
+    /** Mostra le fermate di un altro percorso della linea aperta (0 = tipico, poi le varianti). */
+    fun selectVariant(index: Int) {
+        val line = _stops.value.line ?: return
+        val variant = line.variants.getOrNull(index) ?: return
+        _stops.update { s -> s.copy(line = s.line?.copy(variantIndex = index)) }
+        viewModelScope.launch {
+            val stops = runCatching { repo.stopsInOrder(variant.stopIds) }.getOrDefault(emptyList())
+            _stops.update { s ->
+                s.line?.takeIf { it.openId == line.openId && it.variantIndex == index }
+                    ?.let { s.copy(line = it.copy(stops = stops)) } ?: s
+            }
         }
     }
 

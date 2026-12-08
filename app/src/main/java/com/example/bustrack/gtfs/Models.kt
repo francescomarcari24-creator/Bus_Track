@@ -85,6 +85,75 @@ data class RoutePattern(
     val fromStopName: String?,
 )
 
+/**
+ * Variante del percorso di una linea in una direzione: una sequenza di fermate diversa da quella del
+ * percorso tipico ([RoutePattern]), con la sua quota di corse.
+ */
+data class RouteVariant(
+    val stopIds: List<String>,
+    /** Quota delle corse della direzione che fanno questo percorso (0–1). */
+    val share: Double,
+    /** Sottoinsieme continuo del percorso tipico (corsa limitata); altrimenti percorso deviato. */
+    val limited: Boolean,
+    val fromStopName: String?,
+    val toStopName: String?,
+    /** Il percorso tipico stesso (primo dell'elenco). */
+    val main: Boolean = false,
+)
+
+/**
+ * Percorsi di una direzione a partire dalle corse raggruppate per sequenza di fermate ([trips] =
+ * sequenza → numero di corse): prima il percorso tipico [main], poi le varianti (al massimo [max],
+ * dalla più frequente, scartate quelle sotto [minShare] delle corse). Vuoto se non ci sono varianti.
+ * Funzione pura (test in `RouteVariantsTest`).
+ */
+fun routeVariants(
+    main: List<String>,
+    trips: Map<List<String>, Int>,
+    stopName: (String) -> String?,
+    minShare: Double = 0.01,
+    max: Int = 6,
+): List<RouteVariant> {
+    val total = trips.values.sum().takeIf { it > 0 } ?: return emptyList()
+    val variants = trips.entries
+        .filter { (seq, _) -> seq.size >= 2 && seq != main }
+        .map { (seq, n) -> seq to n.toDouble() / total }
+        .filter { it.second >= minShare }
+        .sortedByDescending { it.second }
+        .take(max)
+        .map { (seq, share) ->
+            RouteVariant(
+                stopIds = seq,
+                share = share,
+                limited = isContiguousPart(seq, main),
+                fromStopName = stopName(seq.first()),
+                toStopName = stopName(seq.last()),
+            )
+        }
+    if (variants.isEmpty() || main.isEmpty()) return emptyList()
+    val mainRoute = RouteVariant(
+        stopIds = main,
+        share = (trips[main] ?: 0).toDouble() / total,
+        limited = false,
+        fromStopName = stopName(main.first()),
+        toStopName = stopName(main.last()),
+        main = true,
+    )
+    return listOf(mainRoute) + variants
+}
+
+/** [part] compare tale e quale, di seguito, dentro [whole]. */
+internal fun isContiguousPart(part: List<String>, whole: List<String>): Boolean {
+    if (part.size > whole.size) return false
+    var start = whole.indexOf(part.first())
+    while (start >= 0 && start + part.size <= whole.size) {
+        if (whole.subList(start, start + part.size) == part) return true
+        val next = whole.subList(start + 1, whole.size).indexOf(part.first())
+        start = if (next < 0) -1 else start + 1 + next
+    }
+    return false
+}
+
 /** Partenza programmata dal capolinea (prima fermata del percorso). */
 data class Departure(
     val tripId: String,

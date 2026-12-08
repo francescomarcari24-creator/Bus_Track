@@ -1038,8 +1038,14 @@ private fun VehiclesScreen(vm: TransitViewModel) {
             (lineChoice == null || it.directionId == null || it.directionId == lineChoice.directionId)
     }
     // Fermate: con una direzione scelta solo quelle del suo percorso.
-    val shownStopIds = lineChoice?.let { c -> linePatterns.firstOrNull { it.directionId == c.directionId } }
-        ?.stopIds?.toSet() ?: stopIds
+    val choicePattern = lineChoice?.let { c -> linePatterns.firstOrNull { it.directionId == c.directionId } }
+    val shownStopIds = choicePattern?.stopIds?.toSet() ?: stopIds
+    // Con una direzione scelta le fermate si numerano nell'ordine del percorso (1 = capolinea di partenza).
+    val stopOrder = remember(choicePattern) {
+        choicePattern?.stopIds?.let { ids ->
+            buildMap { ids.forEachIndexed { i, id -> putIfAbsent(id, i + 1) } }
+        }
+    }
     // Le fermate si vedono sempre sulla mappa; l'elenco esiste solo per i bus.
     val mapVisible = showStops || showMap || navJourney != null
     Column(Modifier.fillMaxSize()) {
@@ -1161,6 +1167,7 @@ private fun VehiclesScreen(vm: TransitViewModel) {
                 showStops = showStops,
                 stops = mapStops,
                 visibleStopIds = shownStopIds,
+                stopOrder = if (navJourney != null) null else stopOrder,
                 lineShapes = if (navJourney != null) emptyList() else lineShapes,
                 highlightDirection = lineChoice?.directionId,
                 navigation = navMap,

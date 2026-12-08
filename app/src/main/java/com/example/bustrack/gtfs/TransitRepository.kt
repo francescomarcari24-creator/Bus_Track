@@ -72,6 +72,9 @@ class TransitRepository(private val context: Context) {
     suspend fun routePatterns(routeId: String): List<RoutePattern> =
         withContext(Dispatchers.IO) { static().routePatterns(routeId) }
 
+    suspend fun routeVariants(pattern: RoutePattern): List<RouteVariant> =
+        withContext(Dispatchers.IO) { static().routeVariants(pattern) }
+
     suspend fun stopsInOrder(stopIds: List<String>): List<Stop> =
         withContext(Dispatchers.IO) { static().stopsInOrder(stopIds) }
 

@@ -115,6 +115,11 @@ private const val STOPS_NEAR_SOURCE = "stops-near"
 private const val STOP_NEAR_LAYER = "stops-near-point"
 private const val STOP_NEAR_LABEL_LAYER = "stops-near-label"
 /** Stazioni FL: sorgente a parte, mai raggruppate, con l'icona del treno invece del pallino delle paline. */
+/** Fermate di una linea in una direzione: numerate nell'ordine del percorso, mai raggruppate. */
+private const val STOPS_SEQ_SOURCE = "stops-seq"
+private const val STOP_SEQ_LAYER = "stops-seq-point"
+private const val STOP_SEQ_NUM_LAYER = "stops-seq-number"
+private const val STOP_SEQ_LABEL_LAYER = "stops-seq-label"
 private const val STATIONS_SOURCE = "stations"
 private const val STATION_LAYER = "stations-icon"
 private const val STATION_LABEL_LAYER = "stations-label"
@@ -169,7 +174,7 @@ private const val PICK_LAYER = "picked-point-circle"
 private val VEHICLE_LAYERS = listOf(CIRCLE_LAYER, ARROW_LAYER, LABEL_LAYER)
 private val STOP_LAYERS = listOf(
     STOP_CLUSTER_LAYER, STOP_COUNT_LAYER, STOP_POINT_LAYER, STOP_LABEL_LAYER, STOP_NEAR_LAYER, STOP_NEAR_LABEL_LAYER,
-    STATION_LAYER, STATION_LABEL_LAYER,
+    STATION_LAYER, STATION_LABEL_LAYER, STOP_SEQ_LAYER, STOP_SEQ_NUM_LAYER, STOP_SEQ_LABEL_LAYER,
 )
 
 /**
@@ -199,6 +204,11 @@ fun VehicleMap(
     navigation: NavMapData? = null,
     /** Nome di un punto scelto tenendo premuto (indirizzo); null = la scelta non è disponibile. */
     describePoint: (suspend (Double, Double) -> Place)? = null,
+    /**
+     * Ordine delle fermate lungo il percorso (id → 1, 2, …) di una linea in una direzione: le sue
+     * fermate si mostrano numerate e mai raggruppate. Null = fermate normali.
+     */
+    stopOrder: Map<String, Int>? = null,
 ) {
     val context = LocalContext.current
     // Tutti i mezzi sulla mappa sono tracciati live: verde. Le fermate sono dati statici: colore tema.
@@ -518,11 +528,34 @@ fun VehicleMap(
     }
 
     // Fermate: costruisce i punti fuori dal thread principale (sono migliaia) e solo se servono.
-    LaunchedEffect(style, stops, visibleStopIds, showStops, nearStopIds) {
+    LaunchedEffect(style, stops, visibleStopIds, showStops, nearStopIds, stopOrder) {
         val source = style?.getSourceAs<GeoJsonSource>(STOPS_SOURCE) ?: return@LaunchedEffect
         val nearSource = style?.getSourceAs<GeoJsonSource>(STOPS_NEAR_SOURCE) ?: return@LaunchedEffect
         val stationSource = style?.getSourceAs<GeoJsonSource>(STATIONS_SOURCE) ?: return@LaunchedEffect
+        val seqSource = style?.getSourceAs<GeoJsonSource>(STOPS_SEQ_SOURCE) ?: return@LaunchedEffect
         if (!showStops) return@LaunchedEffect
+        if (stopOrder != null) {
+            // Linea in una direzione: tutte le sue fermate (stazioni comprese) col loro numero.
+            val seq = withContext(Dispatchers.Default) {
+                FeatureCollection.fromFeatures(
+                    stops.filter { it.id in stopOrder }.map { s ->
+                        Feature.fromGeometry(Point.fromLngLat(s.lon, s.lat)).apply {
+                            addStringProperty("id", s.id)
+                            addStringProperty("name", s.name)
+                            addStringProperty("seq", stopOrder.getValue(s.id).toString())
+                            addNumberProperty("order", stopOrder.getValue(s.id))
+                        }
+                    }
+                )
+            }
+            val empty = FeatureCollection.fromFeatures(emptyList<Feature>())
+            source.setGeoJson(empty)
+            nearSource.setGeoJson(empty)
+            stationSource.setGeoJson(empty)
+            seqSource.setGeoJson(seq)
+            return@LaunchedEffect
+        }
+        seqSource.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
         // Le stazioni FL nella loro sorgente (icona del treno), le fermate vicine nella loro (mai
         // raggruppate), le altre in quella a gruppi.
         val (stations, near, others) = withContext(Dispatchers.Default) {
@@ -928,6 +961,56 @@ private fun addStopLayers(style: Style, color: Int, onColor: Int, nearColor: Int
     )
     stationLabels.minZoom = 12f
     style.addLayer(stationLabels)
+
+    // Fermate di una linea in una direzione: pallino più grande col numero d'ordine dentro.
+    style.addSource(GeoJsonSource(STOPS_SEQ_SOURCE))
+    style.addLayer(
+        CircleLayer(STOP_SEQ_LAYER, STOPS_SEQ_SOURCE).withProperties(
+            PropertyFactory.circleColor(color),
+            PropertyFactory.circleStrokeColor(white),
+            PropertyFactory.circleStrokeWidth(1.5f),
+            PropertyFactory.circleRadius(
+                Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(11, 7f), Expression.stop(14, 10f), Expression.stop(17, 12f),
+                )
+            ),
+            PropertyFactory.visibility(Property.NONE),
+        )
+    )
+    style.addLayer(
+        SymbolLayer(STOP_SEQ_NUM_LAYER, STOPS_SEQ_SOURCE).withProperties(
+            PropertyFactory.textField(Expression.get("seq")),
+            PropertyFactory.textFont(arrayOf("Noto Sans Bold")),
+            PropertyFactory.textSize(
+                Expression.interpolate(
+                    Expression.linear(), Expression.zoom(),
+                    Expression.stop(11, 8f), Expression.stop(14, 11f), Expression.stop(17, 12f),
+                )
+            ),
+            PropertyFactory.textColor(onColor),
+            PropertyFactory.textAllowOverlap(true),
+            PropertyFactory.textIgnorePlacement(true),
+            PropertyFactory.visibility(Property.NONE),
+        )
+    )
+    val seqLabels = SymbolLayer(STOP_SEQ_LABEL_LAYER, STOPS_SEQ_SOURCE).withProperties(
+        PropertyFactory.textField(Expression.get("name")),
+        PropertyFactory.textFont(arrayOf("Noto Sans Regular")),
+        PropertyFactory.textSize(11f),
+        PropertyFactory.textOffset(arrayOf(0f, 1.5f)),
+        PropertyFactory.textAnchor(Property.TEXT_ANCHOR_TOP),
+        PropertyFactory.textMaxWidth(8f),
+        PropertyFactory.textColor(color),
+        PropertyFactory.textHaloColor(white),
+        PropertyFactory.textHaloWidth(1.5f),
+        PropertyFactory.textAllowOverlap(false),
+        // A parità di spazio vince la fermata che viene prima lungo il percorso.
+        PropertyFactory.symbolSortKey(Expression.get("order")),
+        PropertyFactory.visibility(Property.NONE),
+    )
+    seqLabels.minZoom = 14f
+    style.addLayer(seqLabels)
 }
 
 /**
@@ -1064,7 +1147,7 @@ private fun MapLibreMap.stopFeatureAt(latLng: LatLng): Feature? {
     val p = projection.toScreenLocation(latLng)
     val r = 28f
     return queryRenderedFeatures(
-        RectF(p.x - r, p.y - r, p.x + r, p.y + r), STATION_LAYER, STOP_NEAR_LAYER, STOP_CLUSTER_LAYER, STOP_POINT_LAYER,
+        RectF(p.x - r, p.y - r, p.x + r, p.y + r), STOP_SEQ_LAYER, STATION_LAYER, STOP_NEAR_LAYER, STOP_CLUSTER_LAYER, STOP_POINT_LAYER,
     )
         .firstOrNull()
 }

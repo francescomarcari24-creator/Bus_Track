@@ -150,6 +150,12 @@ object AppIntro {
 
     /** Novità di ogni versione, dalla più recente. */
     val RELEASES: List<Release> = listOf(
+        Release(25, "1.12.1", "8 dicembre 2026", listOf(
+            ReleaseNote("Varianti del percorso", "Nella pagina di una linea, se in quella direzione ci sono corse limitate o deviate, puoi vederne le fermate: per ognuna da dove a dove va e quante corse la fanno."),
+            ReleaseNote("Fermate numerate sulla mappa", "Scegliendo una linea e una direzione, le sue fermate sulla mappa hanno il numero d'ordine lungo il percorso."),
+            ReleaseNote("Posizione di Casa e Lavoro", "Se «Usa la posizione attuale» non trova dove sei, ti dice perché (permesso, localizzazione spenta, GPS che non risponde) e come rimediare."),
+            ReleaseNote("Evita le scale anche nei cambi", "Con «Evita le scale», anche i cambi a piedi da e verso metro e stazioni seguono la strada senza scale."),
+        )),
         Release(24, "1.12.0", "8 dicembre 2026", listOf(
             ReleaseNote("Percorsi sempre aggiornati", "Tornando al navigatore dopo qualche minuto, i percorsi trovati si ricalcolano da soli con l'ora e la posizione di adesso."),
             ReleaseNote("Posizione fresca anche altrove", "Anche Fermate vicine e «Ricalcola» in navigazione rimisurano dove ti trovi invece di usare una posizione vecchia."),

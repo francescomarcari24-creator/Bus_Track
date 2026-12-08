@@ -51,6 +51,9 @@ const val EXTRA_FOOT_MAX_M = 500.0
 /** Cambi a piedi in linea d'aria tra fermate fuori dalla rete pedonale (già moltiplicati per la deviazione). */
 const val OFF_GRAPH_FOOT_MAX_M = 400.0
 
+/** Con «Evita le scale» i cambi dalle stazioni possono allungarsi fino a questo multiplo di [EXTRA_FOOT_MAX_M]. */
+const val FLAT_DETOUR = 2.0
+
 
 /** Dati di una corsa per mostrarla (riferita da [Timetable.tripRef]). */
 data class TripInfo(val tripId: String, val routeId: String, val headsign: String?, val serviceId: String? = null)
@@ -200,7 +203,8 @@ object TimetableLoader {
      * Cambi a piedi delle fermate assenti dal grafo pedonale precalcolato (le stazioni FL) e di quelle
      * con ingressi (metro e FL, vedi [StationEntrances]): da ogni loro punto d'accesso, lungo le
      * strade, verso le fermate (e stazioni) entro [EXTRA_FOOT_MAX_M], in entrambi i versi; per ogni
-     * coppia la via più corta. Senza informazioni sulle scale: la durata "senza scale" è la stessa.
+     * coppia la via più corta e, per «Evita le scale», quella che le evita (stesso peso del grafo
+     * precalcolato, [WalkGraph.STAIRS_PENALTY]): la sua durata va nella terza colonna.
      */
     private fun addExtraFootpaths(
         walk: WalkData,
@@ -239,10 +243,12 @@ object TimetableLoader {
         }
         // Per ogni coppia la via più corta (con più accessi una stazione si raggiunge da più punti).
         val best = LinkedHashMap<Long, Double>()
-        fun add(from: Int, to: Int, meters: Double) {
+        // Stessi cambi evitando le scale (metri veri della via scelta col peso delle scale).
+        val bestFlat = HashMap<Long, Double>()
+        fun add(from: Int, to: Int, meters: Double, into: MutableMap<Long, Double> = best) {
             if (from == to) return
             val k = (from.toLong() shl 32) or to.toLong()
-            if (meters < (best[k] ?: Double.MAX_VALUE)) best[k] = meters
+            if (meters < (into[k] ?: Double.MAX_VALUE)) into[k] = meters
         }
         for ((s, nodeGap) in extra) {
             val (n, g) = nodeGap
@@ -250,6 +256,14 @@ object TimetableLoader {
                 atNode[node]?.forEach { (t, tg) ->
                     val m = d + g + tg
                     if (m <= EXTRA_FOOT_MAX_M) { add(s, t, m); add(t, s, m) }
+                }
+            }
+            // Senza scale si può camminare un po' di più per aggirarle (stesso margine del grafo
+            // precalcolato: la ricerca si ferma comunque al limite in metri veri).
+            graph.shortestFrom(n, EXTRA_FOOT_MAX_M * FLAT_DETOUR, WalkGraph.STAIRS_PENALTY).forEachReached { node, d ->
+                atNode[node]?.forEach { (t, tg) ->
+                    val m = d + g + tg
+                    if (m <= EXTRA_FOOT_MAX_M * FLAT_DETOUR) { add(s, t, m, bestFlat); add(t, s, m, bestFlat) }
                 }
             }
         }
@@ -272,11 +286,15 @@ object TimetableLoader {
                 }
             }
         }
+        var flatLonger = 0
         for ((k, meters) in best) {
             val sec = (meters / WALK_SPEED_MPS).toInt()
-            footLists[(k shr 32).toInt()] += Triple(k.toInt(), sec, sec)
+            // Mai più corto della via più breve (le due ricerche hanno limiti diversi).
+            val flat = maxOf(sec, ((bestFlat[k] ?: meters) / WALK_SPEED_MPS).toInt())
+            if (flat > sec) flatLonger++
+            footLists[(k shr 32).toInt()] += Triple(k.toInt(), sec, flat)
         }
-        Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, fermate fuori rete: ${offGraph.size}, cambi a piedi aggiunti: ${best.size}")
+        Log.i(TAG, "Stazioni agganciate al grafo pedonale: ${extra.size}, fermate fuori rete: ${offGraph.size}, cambi a piedi aggiunti: ${best.size} ($flatLonger più lunghi senza scale)")
     }
 
     internal fun indexOf(stopIds: Array<String>): Map<String, Int> =
@@ -292,7 +310,8 @@ object TimetableCache {
     // 4: cambi a piedi anche per le stazioni FL. 5: anche dagli altri accessi delle stazioni.
     // 6: ingressi di metro e stazioni FL da OpenStreetMap (la loro versione è nella chiave dei dati).
     // 7: bus Cotral (tipo di linea a parte, cambi in linea d'aria fuori dalla rete pedonale).
-    private const val FORMAT = 7
+    // 8: cambi dagli ingressi delle stazioni anche evitando le scale.
+    private const val FORMAT = 8
     private const val PREFIX = "timetable-"
 
     private fun file(context: Context, date: LocalDate, dataKey: String) =

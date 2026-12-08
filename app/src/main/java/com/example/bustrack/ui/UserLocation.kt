@@ -107,7 +107,8 @@ private suspend fun Context.findLocation(maxAgeMs: Long, timeoutMs: Long): Locat
     val lastKnown = lastKnown(lm, providers)
     val ageMs = lastKnown?.let { (SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos) / 1_000_000 }
     if (lastKnown != null && ageMs != null && ageMs <= maxAgeMs) return lastKnown
-    val provider = providers.firstOrNull() ?: return lastKnown
+    // Nessun motore attivo: niente posizione, non una vecchia spacciata per attuale.
+    val provider = providers.firstOrNull() ?: return null
     val fresh = withTimeoutOrNull(timeoutMs) {
         suspendCancellableCoroutine<Location?> { cont ->
             val signal = CancellationSignal()

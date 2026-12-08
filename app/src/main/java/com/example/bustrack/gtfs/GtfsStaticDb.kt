@@ -245,6 +245,44 @@ class GtfsStaticDb private constructor(internal val db: SQLiteDatabase) : Static
             }
         }
 
+    /**
+     * Varianti del percorso di [pattern]: le corse della linea in quella direzione raggruppate per
+     * sequenza di fermate (più profili d'orario possono avere la stessa sequenza).
+     */
+    fun routeVariants(pattern: RoutePattern): List<RouteVariant> {
+        // Corse per profilo (trips non ha indice per linea: ~175 mila righe, una lettura veloce).
+        val tripsByProfile = HashMap<Long, Int>()
+        db.rawQuery(
+            "SELECT profile_id, COUNT(*) FROM trips WHERE route_id = ? AND COALESCE(direction_id, 0) = CAST(? AS INTEGER) AND profile_id IS NOT NULL GROUP BY profile_id",
+            arrayOf(pattern.routeId, pattern.directionId.toString()),
+        ).use { c -> while (c.moveToNext()) tripsByProfile[c.getLong(0)] = c.getInt(1) }
+        if (tripsByProfile.size < 2) return emptyList()
+        // Fermate dei profili: per fermata della linea (chiave primaria di profile_stops), non per
+        // profilo, che non ha indice.
+        val stopIds = db.rawQuery("SELECT stop_id FROM stop_routes WHERE route_id = ?", arrayOf(pattern.routeId)).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        val byProfile = HashMap<Long, java.util.TreeMap<Int, String>>()
+        stopIds.chunked(400).forEach { chunk ->
+            db.rawQuery(
+                "SELECT stop_id, profile_id, idx FROM profile_stops WHERE stop_id IN (${chunk.joinToString(",") { "?" }})",
+                chunk.toTypedArray(),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val profile = c.getLong(1)
+                    if (profile in tripsByProfile) byProfile.getOrPut(profile) { java.util.TreeMap() }[c.getInt(2)] = c.getString(0)
+                }
+            }
+        }
+        val trips = HashMap<List<String>, Int>()
+        byProfile.forEach { (profile, stops) ->
+            val seq = stops.values.toList()
+            trips[seq] = (trips[seq] ?: 0) + tripsByProfile.getValue(profile)
+        }
+        val names = HashMap<String, String?>()
+        return routeVariants(pattern.stopIds, trips, stopName = { id -> names.getOrPut(id) { stop(id)?.name } })
+    }
+
     /** Fermate nell'ordine dato; gli id sconosciuti vengono saltati. */
     fun stopsInOrder(stopIds: List<String>): List<Stop> {
         if (stopIds.isEmpty()) return emptyList()

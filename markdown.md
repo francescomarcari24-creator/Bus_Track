@@ -140,7 +140,7 @@ tools/build_gtfs_db.py       → GTFS zip → gtfs.db
 - La mappa di base (OpenFreeMap) disegna già le sue icone di fermata bus a zoom alto: non sono le nostre fermate (quelle sono i cerchi in colore tema).
 - **Avvisi**: testi con entità HTML (`&#039;`) → decodificate in app. Il feed contiene anche virgolette/apostrofi Windows-1252 salvati come caratteri di controllo C1 (U+0092 ’, U+0093/U+0094 “ ”: ~22 occorrenze, es. "nell’area", avviso 058): il font li disegna come riquadri vuoti → rimappati in `HtmlEntities.clean()`. Un byte `0x9D` simile è rumore binario protobuf, non testo.
 - 147 linee hanno una sola direzione nei dati (138 con un solo capolinea: circolari/a senso unico).
-- Elenco fermate di una linea = solo il percorso più frequente; le varianti non sono elencate (i loro bus sono contati a parte). Orari dal capolinea = solo corse che partono dal primo stop del percorso tipico.
+- Elenco fermate di una linea = il percorso più frequente; le varianti (dall'1% delle corse) si scelgono coi chip sotto il titolo (punto 69 dell'8/12). I bus fuori dal percorso mostrato sono contati a parte. Orari dal capolinea = solo corse che partono dal primo stop del percorso tipico.
 
 ## 8. Test
 
@@ -154,10 +154,7 @@ tools/build_gtfs_db.py       → GTFS zip → gtfs.db
 
 ## 9. Idee / da fare
 
-- Livello fermate con una linea filtrata: numerare le fermate nell'ordine del percorso (oggi si vedono solo le fermate della linea).
-- Elenco fermate di una linea: anche le varianti del percorso (oggi solo il percorso più frequente, vedi §7).
-- Impostazioni, «Usa la posizione attuale» per Casa e Lavoro: se non arriva una posizione nuova non succede nulla; dire perché.
-- «Evita le scale»: nei cambi a piedi tra fermate RAPTOR usa la durata pre-calcolata della via più breve (limite del punto 79 del 24/11).
+- Nessuna idea aperta al momento.
 
 Già fatte e tolte da qui (8/12/2026): aggiornamento automatico del GTFS statico (24/11, punto 17), varianti del tracciato, direzione scelta sulla mappa con i mezzi dell'altra nascosti e fermate vicine evidenziate nel livello fermate (24/11, punto 15).
 
@@ -423,3 +420,9 @@ Formato: data — cosa è cambiato (file principali).
    - Diario: sezione 9 ripulita dalle idee già fatte.
 65. **Versione 1.12.0** (versionCode 24, 8/12/2026): punto 64 (ricalcolo dei risultati vecchi del navigatore, posizione fresca per Fermate vicine e Ricalcola, palina vicina con «Arriva entro», sfumatura della riga delle linee, fumetto DEBUG); novità in `AppIntro.RELEASES`. Pubblicata su GitHub (tag `v1.12.0`, `BusTrack-1.12.0.apk`, stessa firma verificata con `apksigner`).
 66. **Etichetta «PROVA» sulla release di prova** (8/12/2026; `BuildConfig.BUILD_LABEL` in `app/build.gradle.kts`, `BuildLabelBubble` in `SettingsActivity.kt`): il fumetto in alto a destra nelle Impostazioni ora dipende dal tipo di build: «DEBUG · Versione di prova, più lenta» per la debug, «PROVA · Release di prova, non pubblicata» per la `release` (firmata con la chiave di debug, quella del telefono di prova), nessuno per `publish` (la versione su GitHub). Prima si basava su `FLAG_DEBUGGABLE` e la release di prova non si distingueva da quella pubblicata.
+67. **«Usa la posizione attuale» dice perché non funziona** (`PlacePickerDialog`, `HereProblem` in `SettingsActivity.kt`): scegliendo Casa, Lavoro o la meta di un promemoria, se la posizione non arriva compare il motivo con un tasto: permesso mancante («Consenti», richiesta di Android), permesso negato («Apri impostazioni» dell'app), localizzazione spenta («Attiva», impostazioni di Android), GPS che non risponde in 10 s («Riprova»). Il tasto dice «Cerco la posizione…» mentre aspetta. `findLocation` senza motori attivi dà null invece dell'ultima posizione nota.
+68. **Fermate numerate sulla mappa** (`VehicleMap` parametro `stopOrder`, sorgente `stops-seq` con livelli `stops-seq-point`/`-number`/`-label`; `TransitScreens`): con una linea filtrata e una direzione scelta, le fermate del suo percorso tipico sono pallini più grandi col numero d'ordine (1 = capolinea di partenza), mai raggruppate; nomi da zoom 14, a parità di spazio vince la fermata che viene prima. Durante la navigazione restano quelle normali.
+69. **Varianti del percorso nella pagina della linea** (`RouteVariant`/`routeVariants`/`isContiguousPart` in `Models.kt`, `GtfsStaticDb.routeVariants`, `LineState.variants`/`variantIndex`, `TransitViewModel.selectVariant`, `VariantPicker` in `LineScreen.kt`, test `RouteVariantsTest`): le corse della linea in quella direzione si raggruppano per sequenza di fermate (profili d'orario con la stessa sequenza sommati; fermate dei profili lette per fermata della linea, che è la chiave di `profile_stops`: ~0,07 s). Se ci sono varianti con almeno l'1% delle corse (al massimo 6), sotto «Cambia direzione» compaiono i chip «Principale», «Limitata» (tratto continuo del percorso tipico) e «Deviata» (numerati se più d'uno) con «Da X a Y · N fermate · il P% delle corse»; il chip cambia l'elenco delle fermate. Es. linea 8: due deviate Casaletto → Porta Maggiore (~3,5% ciascuna), 913: Monte Mario → Cavour (48%) e la limitata Leone IV → Cavour.
+70. **«Evita le scale» anche nei cambi dalle stazioni** (`TimetableLoader.addExtraFootpaths`, `WalkGraph.STAIRS_PENALTY`, `FLAT_DETOUR`, cache orari formato 8): i cambi a piedi tra fermate del grafo avevano già la durata senza scale (`walk.bin` v2, dalla 1.0.1), quelli calcolati in app dagli ingressi di metro e stazioni FL no (stessa durata). Ora per ogni stazione una seconda ricerca col peso delle scale (fino a 1 km): sul telefono 928 dei 21.372 cambi aggiunti risultano più lunghi senza scale. Il limite del punto 79 del 24/11 è chiuso.
+71. **Versione 1.12.1** (versionCode 25, 8/12/2026): punti 66–70; novità in `AppIntro.RELEASES`.
+

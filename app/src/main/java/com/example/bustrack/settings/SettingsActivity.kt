@@ -50,6 +50,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.clickable
 import com.example.bustrack.ui.currentLocation
+import com.example.bustrack.ui.hasLocationPermission
+import com.example.bustrack.ui.isLocationEnabled
 import com.example.bustrack.R
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -363,6 +365,27 @@ private fun FavoritePlaceRow(
     )
 }
 
+/** Perché «Usa la posizione attuale» non ha dato una posizione. */
+internal enum class HereProblem(val message: String, val action: String) {
+    NO_PERMISSION("L'app non ha il permesso di usare la posizione.", "Consenti"),
+    DENIED("Permesso della posizione negato: si può concedere dalle impostazioni di Android.", "Apri impostazioni"),
+    LOCATION_OFF("La localizzazione del telefono è spenta.", "Attiva"),
+    NO_FIX("Il GPS non ha risposto in 10 secondi: riprova (meglio all'aperto) o cerca l'indirizzo.", "Riprova"),
+}
+
+@Composable
+private fun HereProblemNote(problem: HereProblem, onAction: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            problem.message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onAction) { Text(problem.action) }
+    }
+}
+
 /**
  * Scelta di un luogo (Casa, Lavoro, meta di un promemoria): si cerca un indirizzo o una fermata
  * (stessi suggerimenti della scheda Nav), si sceglie fra le mete recenti o, con [allowHere], si usa
@@ -381,6 +404,27 @@ internal fun PlacePickerDialog(
     var results by remember { mutableStateOf<List<com.example.bustrack.ui.Place>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // Perché «Usa la posizione attuale» non ha dato una posizione (null = nessun problema).
+    var hereProblem by remember { mutableStateOf<HereProblem?>(null) }
+    var locating by remember { mutableStateOf(false) }
+    fun useHere() {
+        hereProblem = when {
+            !context.hasLocationPermission() -> HereProblem.NO_PERMISSION
+            !context.isLocationEnabled() -> HereProblem.LOCATION_OFF
+            else -> null
+        }
+        if (hereProblem != null) return
+        scope.launch {
+            locating = true
+            val here = context.currentLocation(maxAgeMs = 60_000, timeoutMs = 10_000)
+            locating = false
+            if (here != null) onPick(nav.describePoint(here.latitude, here.longitude))
+            else hereProblem = HereProblem.NO_FIX
+        }
+    }
+    val permissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted -> if (granted.values.any { it }) useHere() else hereProblem = HereProblem.DENIED }
     LaunchedEffect(query) {
         if (query.trim().length < 2) { results = emptyList(); return@LaunchedEffect }
         kotlinx.coroutines.delay(300)
@@ -401,14 +445,30 @@ internal fun PlacePickerDialog(
                     shape = CardCorner,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (allowHere) TextButton(onClick = {
-                    scope.launch {
-                        busy = true
-                        val here = context.currentLocation(maxAgeMs = 60_000, timeoutMs = 10_000)
-                        busy = false
-                        if (here != null) onPick(nav.describePoint(here.latitude, here.longitude))
-                    }
-                }) { Text("Usa la posizione attuale") }
+                if (allowHere) TextButton(onClick = ::useHere, enabled = !locating) {
+                    Text(if (locating) "Cerco la posizione…" else "Usa la posizione attuale")
+                }
+                hereProblem?.let { problem ->
+                    HereProblemNote(
+                        problem,
+                        onAction = {
+                            when (problem) {
+                                HereProblem.NO_PERMISSION -> permissionLauncher.launch(arrayOf(
+                                    android.Manifest.permission.ACCESS_FINE_LOCATION,
+                                    android.Manifest.permission.ACCESS_COARSE_LOCATION,
+                                ))
+                                HereProblem.DENIED -> context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                        .setData(android.net.Uri.fromParts("package", context.packageName, null))
+                                )
+                                HereProblem.LOCATION_OFF -> context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                )
+                                HereProblem.NO_FIX -> useHere()
+                            }
+                        },
+                    )
+                }
                 if (busy) Text("Cerco…", style = MaterialTheme.typography.bodySmall)
                 // Senza testo: mete dei viaggi frequenti e luoghi cercati di recente nella scheda Nav.
                 val suggestions = if (query.trim().length >= 2) results else remember {
