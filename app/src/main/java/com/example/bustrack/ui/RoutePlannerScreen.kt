@@ -1,9 +1,13 @@
 package com.example.bustrack.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
@@ -599,7 +603,16 @@ private fun RouteTimePanel(
             position = rememberTabPosition(modes.indexOf(mode)),
             screenPadding = 16.dp,
         )
-        if (mode != TimeChoice.Mode.NOW) {
+        // Giorno e ora per "Parti alle" / "Arriva entro": scendono dall'alto già aperti (quadrante
+        // compreso) e il riquadro si allunga con loro; tornando su "Adesso" risalgono.
+        AnimatedVisibility(
+            visible = mode != TimeChoice.Mode.NOW,
+            enter = expandVertically(TimeSectionSpec, expandFrom = Alignment.Top) +
+                slideInVertically(TimeSectionOffsetSpec) { -it / 3 } + fadeIn(TimeSectionFadeSpec),
+            exit = shrinkVertically(TimeSectionSpec, shrinkTowards = Alignment.Top) +
+                slideOutVertically(TimeSectionOffsetSpec) { -it / 3 } + fadeOut(TimeSectionFadeSpec),
+        ) {
+          Column(Modifier.fillMaxWidth()) {
             Spacer(Modifier.height(16.dp))
             // Giorno: oggi, domani o un altro scelto dal calendario.
             val today = java.time.LocalDate.now(zone)
@@ -626,6 +639,7 @@ private fun RouteTimePanel(
                 state = timeState,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )
+          }
         }
     }
     if (pickDate) {
@@ -652,6 +666,11 @@ private fun RouteTimePanel(
         ) { androidx.compose.material3.DatePicker(state = dateState) }
     }
 }
+
+/** Comparsa della parte con giorno e ora: stessa molla dei riquadri in alto, senza rimbalzo. */
+private val TimeSectionSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntSize.VisibilityThreshold)
+private val TimeSectionOffsetSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold)
+private val TimeSectionFadeSpec = spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
 
 /** "oggi", "domani" o "sab 12/12". */
 private fun dayLabel(date: java.time.LocalDate, today: java.time.LocalDate): String = when (date) {
