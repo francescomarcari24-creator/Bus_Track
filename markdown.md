@@ -421,4 +421,4 @@ Formato: data — cosa è cambiato (file principali).
    - Riga delle linee negli avvisi: sfumatura di 24 dp ai bordi, solo dal lato dove la riga continua (`drawWithContent` con `BlendMode.DstIn` su strato `Offscreen`).
    - Build di debug riconoscibile: nelle Impostazioni, in alto a destra, fumetto rosso «DEBUG · Versione di prova, più lenta» (`DebugBubble`, solo con `FLAG_DEBUGGABLE`; release e publish non lo mostrano).
    - Diario: sezione 9 ripulita dalle idee già fatte.
-65. **Versione 1.12.0** (versionCode 24, 8/12/2026): punto 64 (ricalcolo dei risultati vecchi del navigatore, posizione fresca per Fermate vicine e Ricalcola, palina vicina con «Arriva entro», sfumatura della riga delle linee, fumetto DEBUG); novità in `AppIntro.RELEASES`.
+65. **Versione 1.12.0** (versionCode 24, 8/12/2026): punto 64 (ricalcolo dei risultati vecchi del navigatore, posizione fresca per Fermate vicine e Ricalcola, palina vicina con «Arriva entro», sfumatura della riga delle linee, fumetto DEBUG); novità in `AppIntro.RELEASES`. Pubblicata su GitHub (tag `v1.12.0`, `BusTrack-1.12.0.apk`, stessa firma verificata con `apksigner`).
